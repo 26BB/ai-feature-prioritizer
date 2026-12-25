@@ -24,6 +24,7 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
 
   const handleDismiss = () => {
     attemptIdRef.current += 1;
+    setIsSubmitting(false);
     onClose();
   };
 
@@ -53,6 +54,7 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
   useEffect(() => {
     if (!isOpen) {
       attemptIdRef.current += 1;
+      setIsSubmitting(false);
       return;
     }
 
@@ -62,6 +64,7 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         attemptIdRef.current += 1;
+        setIsSubmitting(false);
         onClose();
         return;
       }
@@ -91,6 +94,7 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       attemptIdRef.current += 1;
+      setIsSubmitting(false);
       window.removeEventListener('keydown', handleKeyDown);
       if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
         previousActiveElement.focus();
