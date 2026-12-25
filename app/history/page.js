@@ -28,7 +28,7 @@ function getSprintCounts(features) {
         now++;
       } else if (rawSprint === 'NEXT') {
         next++;
-      } else if (rawSprint) {
+      } else if (typeof rawSprint === 'string') {
         const sprint = rawSprint.toUpperCase();
         if (sprint === 'NOW') now++;
         else if (sprint === 'NEXT') next++;
@@ -40,8 +40,9 @@ function getSprintCounts(features) {
 
 // Bolt optimization: Memoized HistoryCard component prevents re-rendering history cards and running ICU locale date formatting on parent state updates (e.g. auth modal toggles)
 const HistoryCard = memo(function HistoryCard({ item, onDelete, onExportCSV, onReopen }) {
-  const dateStr = item.createdAt
-    ? dateFormatter.format(new Date(item.createdAt))
+  const parsedDate = item.createdAt ? new Date(item.createdAt) : null;
+  const dateStr = parsedDate && !Number.isNaN(parsedDate.getTime())
+    ? dateFormatter.format(parsedDate)
     : 'Recent';
 
   const { now: nowCount, next: nextCount } = getSprintCounts(item.features);
@@ -59,7 +60,7 @@ const HistoryCard = memo(function HistoryCard({ item, onDelete, onExportCSV, onR
         </div>
 
         <div className={styles.pillsRow}>
-          <span className={styles.pill}>{item.featureCount || item.features?.length || 0} Features</span>
+          <span className={styles.pill}>{item.featureCount || (Array.isArray(item.features) ? item.features.length : 0)} Features</span>
           <span className="badge-now">{nowCount} NOW</span>
           <span className="badge-next">{nextCount} NEXT</span>
           <span className={styles.pill} style={{ borderColor: 'rgba(245, 158, 11, 0.3)', color: 'var(--primary-light)' }}>
@@ -69,7 +70,7 @@ const HistoryCard = memo(function HistoryCard({ item, onDelete, onExportCSV, onR
       </div>
 
       {/* Features preview */}
-      {item.features?.length > 0 && (
+      {Array.isArray(item.features) && item.features.length > 0 && (
         <div className={styles.featurePreviewList}>
           {/* Bolt optimization: f.id || name_idx key prevents React reconciliation key collisions when features have duplicate names */}
           {item.features.slice(0, 3).map((f, idx) => (
@@ -133,33 +134,47 @@ export default function HistoryPage() {
   const handleCloseAuthModal = useCallback(() => setIsAuthModalOpen(false), []);
 
   useEffect(() => {
+    let cancelled = false;
     async function loadHistory() {
       if (user) {
         setFetching(true);
-        const data = await getUserHistory();
-        setHistory(data || []);
-        setFetching(false);
+        try {
+          const data = await getUserHistory();
+          if (!cancelled) setHistory(Array.isArray(data) ? data : []);
+        } catch (err) {
+          console.error('Failed to load history:', err);
+          if (!cancelled) setHistory([]);
+        } finally {
+          if (!cancelled) setFetching(false);
+        }
       } else {
         setHistory([]);
         setFetching(false);
       }
     }
     loadHistory();
+    return () => {
+      cancelled = true;
+    };
   }, [user, getUserHistory]);
 
   const handleReopen = useCallback((session) => {
-    if (!session || !session.features) return;
+    if (!session || !Array.isArray(session.features)) return;
     const resultData = {
       features: session.features,
       model: session.model || 'NVIDIA AI',
       isCached: true,
     };
-    sessionStorage.setItem('priorityResults', JSON.stringify(resultData));
-    router.push('/results');
+    try {
+      sessionStorage.setItem('priorityResults', JSON.stringify(resultData));
+      router.push('/results');
+    } catch {
+      alert('Unable to open session in this browser session.');
+    }
   }, [router]);
 
   const handleExportCSV = useCallback((session) => {
-    if (!session || !session.features) return;
+    if (!session || !Array.isArray(session.features)) return;
     const headers = ['Feature', 'RICE Score', 'Sprint', 'Reach', 'Impact', 'Confidence', 'Effort', 'Reasoning'];
     // Security: Sanitize all CSV fields to prevent CSV Formula Injection (CWE-1236)
     const rows = session.features.map((f) => [
@@ -179,14 +194,21 @@ export default function HistoryPage() {
       href: url,
       download: `${(session.title || 'prioritization').toLowerCase().replace(/[^a-z0-9]/g, '_')}_results.csv`,
     });
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, []);
 
   const handleDelete = useCallback(async (id) => {
     if (confirm('Are you sure you want to delete this prioritization from history?')) {
-      await deleteHistoryItem(id);
-      setHistory((prev) => prev.filter((item) => item.id !== id));
+      try {
+        await deleteHistoryItem(id);
+        setHistory((prev) => prev.filter((item) => item.id !== id));
+      } catch (err) {
+        console.error('Failed to delete history item:', err);
+        alert('Failed to delete this session. Please try again.');
+      }
     }
   }, [deleteHistoryItem]);
 
@@ -197,7 +219,7 @@ export default function HistoryPage() {
     let maxScore = 0;
     for (let i = 0; i < history.length; i++) {
       const item = history[i];
-      totalFeatures += item.featureCount || item.features?.length || 0;
+      totalFeatures += item.featureCount || (Array.isArray(item.features) ? item.features.length : 0);
       if ((item.topRice || 0) > maxScore) maxScore = item.topRice || 0;
     }
     return { totalFeaturesEvaluated: totalFeatures, highestRiceScore: maxScore };
@@ -228,7 +250,7 @@ export default function HistoryPage() {
           {user ? (
             <div className={styles.userBadge}>
               <span className={styles.userAvatar}>
-                {user.displayName ? user.displayName[0].toUpperCase() : user.email[0].toUpperCase()}
+                {(user.displayName?.[0] || user.email?.[0] || 'U').toUpperCase()}
               </span>
               <span>{user.displayName || user.email}</span>
               <button
@@ -258,7 +280,7 @@ export default function HistoryPage() {
         </header>
 
         {loading || fetching ? (
-          <div className="glass-card" style={{ padding: '40px', textAlignment: 'center', color: 'var(--text-secondary)' }}>
+          <div className="glass-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
             Loading your prioritization history...
           </div>
         ) : !user ? (

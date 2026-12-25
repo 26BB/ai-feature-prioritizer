@@ -22,6 +22,8 @@ test('calcRice handles zero/negative effort, missing inputs, and non-numeric val
   assert.equal(calcRice({ reach: 10, impact: 10, confidence: 100, effort: -2 }), 0);
   assert.equal(calcRice({ reach: 10, impact: 'invalid', confidence: 100, effort: 2 }), 0);
   assert.equal(calcRice({ reach: null, impact: 5, confidence: 80, effort: 3 }), 0);
+  assert.equal(calcRice(null), 0);
+  assert.equal(calcRice(Infinity), 0);
   assert.equal(calcRice(), 0);
 });
 
@@ -85,16 +87,22 @@ test('groupBySprint groups features into NOW, NEXT, LATER in a single pass', () 
     { name: 'Feat 5', sprint: 'LATER' },
     { name: 'Feat 6', sprint: 'unknown' },
     { name: 'Feat 7', sprint: null },
+    { name: 'Feat 8', sprint: 123 },
+    { name: 'Feat 9', sprint: true },
+    { name: 'Feat 10', sprint: {} },
   ];
 
   const grouped = groupBySprint(features);
 
   assert.equal(grouped.NOW.length, 2);
   assert.equal(grouped.NEXT.length, 2);
-  assert.equal(grouped.LATER.length, 3);
+  assert.equal(grouped.LATER.length, 6);
   assert.deepEqual(grouped.NOW.map((f) => f.name), ['Feat 1', 'Feat 2']);
   assert.deepEqual(grouped.NEXT.map((f) => f.name), ['Feat 3', 'Feat 4']);
-  assert.deepEqual(grouped.LATER.map((f) => f.name), ['Feat 5', 'Feat 6', 'Feat 7']);
+  assert.deepEqual(
+    grouped.LATER.map((f) => f.name),
+    ['Feat 5', 'Feat 6', 'Feat 7', 'Feat 8', 'Feat 9', 'Feat 10']
+  );
 
   // Edge cases
   assert.deepEqual(groupBySprint(null), { NOW: [], NEXT: [], LATER: [] });
@@ -109,6 +117,10 @@ test('getSprintBadgeClass returns correct CSS badge class name', () => {
   assert.equal(getSprintBadgeClass('LATER'), 'badge-later');
   assert.equal(getSprintBadgeClass('later'), 'badge-later');
   assert.equal(getSprintBadgeClass('INVALID'), 'badge-later');
+  assert.equal(getSprintBadgeClass('toString'), 'badge-later');
+  assert.equal(getSprintBadgeClass('constructor'), 'badge-later');
+  assert.equal(getSprintBadgeClass('valueOf'), 'badge-later');
+  assert.equal(getSprintBadgeClass('__proto__'), 'badge-later');
   assert.equal(getSprintBadgeClass(null), 'badge-later');
   assert.equal(getSprintBadgeClass(undefined), 'badge-later');
   assert.equal(getSprintBadgeClass(123), 'badge-later');
@@ -124,6 +136,10 @@ test('getSprintColor returns correct hex color for sprint values and handles inv
   assert.equal(getSprintColor('LATER'), '#78716c');
   assert.equal(getSprintColor('later'), '#78716c');
   assert.equal(getSprintColor('UNKNOWN'), '#78716c');
+  assert.equal(getSprintColor('toString'), '#78716c');
+  assert.equal(getSprintColor('constructor'), '#78716c');
+  assert.equal(getSprintColor('valueOf'), '#78716c');
+  assert.equal(getSprintColor('__proto__'), '#78716c');
   assert.equal(getSprintColor(null), '#78716c');
   assert.equal(getSprintColor(undefined), '#78716c');
   assert.equal(getSprintColor(123), '#78716c');

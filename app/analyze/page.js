@@ -25,7 +25,7 @@ const makeEmptyFeature = () => ({
 });
 
 // Bolt optimization: Single-pass inline string hashing avoids extra intermediate string allocations (.join('||'))
-function generateCacheKey(features) {
+function generateCacheKey(features, provider = 'auto') {
   const list = Array.isArray(features) ? features : [];
   const items = new Array(list.length);
   for (let i = 0; i < list.length; i++) {
@@ -33,9 +33,10 @@ function generateCacheKey(features) {
     const name = typeof f.name === 'string' ? f.name.trim().toLowerCase() : '';
     const desc = typeof f.description === 'string' ? f.description.trim().toLowerCase() : '';
     const cat = typeof f.category === 'string' ? f.category : '';
-    items[i] = `${name}|${desc}|${cat}`;
+    items[i] = JSON.stringify([name, desc, cat]);
   }
   items.sort();
+  items.unshift(String(provider || 'auto'));
 
   let hash = 0;
   for (let i = 0; i < items.length; i++) {
@@ -174,10 +175,26 @@ export default function AnalyzePage() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
   const pendingFocusIndexRef = useRef(null);
+  const stepTimerRef = useRef(null);
+  const abortControllerRef = useRef(null);
+  const isSubmittingRef = useRef(false);
 
   // Bolt optimization: Stable useCallback modal handlers preserve React.memo equality for ApiKeyModal and AuthModal
   const handleCloseApiKeyModal = useCallback(() => setIsModalOpen(false), []);
   const handleCloseAuthModal = useCallback(() => setIsAuthModalOpen(false), []);
+
+  useEffect(() => {
+    return () => {
+      if (stepTimerRef.current) {
+        clearInterval(stepTimerRef.current);
+        stepTimerRef.current = null;
+      }
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (pendingFocusIndexRef.current !== null) {
@@ -251,6 +268,8 @@ export default function AnalyzePage() {
   }, []);
 
   async function handleAnalyze() {
+    if (isSubmittingRef.current) return;
+
     setShowValidation(true);
     const invalidIdx = features.findIndex((f) => !f.name.trim());
 
@@ -266,40 +285,75 @@ export default function AnalyzePage() {
     const valid = features;
     setError('');
 
-    const cacheKey = generateCacheKey(valid);
+    let userProvider = 'auto';
+    let userApiKey = '';
     if (typeof window !== 'undefined') {
-      const cached = localStorage.getItem(cacheKey);
-      if (cached) {
-        try {
-          const parsedCache = JSON.parse(cached);
+      try {
+        userProvider = localStorage.getItem('priority_byok_provider') || 'auto';
+        const rawKey = userProvider !== 'auto' ? (localStorage.getItem('priority_byok_key') || '') : '';
+        // Strip non-ISO-8859-1/control chars so fetch headers never throw TypeError
+        userApiKey = rawKey.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 256);
+      } catch {
+        setError('Unable to read saved provider settings from browser storage.');
+        return;
+      }
+    }
+
+    const cacheKey = generateCacheKey(valid, userProvider);
+    if (typeof window !== 'undefined') {
+      let parsedCache = null;
+      try {
+        const cached = localStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
           // Security: Validate schema structure of cached data before using
-          if (!parsedCache || typeof parsedCache !== 'object' || !Array.isArray(parsedCache.features)) {
+          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.features)) {
             throw new Error('Invalid cache structure');
           }
+          parsedCache = parsed;
+        }
+      } catch {
+        try {
+          localStorage.removeItem(cacheKey);
+        } catch {
+          // Ignore storage removal errors
+        }
+      }
+
+      if (parsedCache) {
+        try {
           sessionStorage.setItem('priorityResults', JSON.stringify({ ...parsedCache, isCached: true }));
           router.push('/results');
           return;
         } catch {
-          localStorage.removeItem(cacheKey);
+          // Storage blocked or quota exceeded; surface error without deleting valid cache entry
+          setError('Unable to store analysis results in this browser session.');
+          return;
         }
       }
     }
 
+    isSubmittingRef.current = true;
     setLoading(true);
     setCurrentStep(0);
 
-    const stepTimer = setInterval(() => {
-      setCurrentStep((prev) => {
-        const next = prev + 1;
-        if (next >= LOADING_STEPS.length) clearInterval(stepTimer);
-        return next;
-      });
+    if (stepTimerRef.current) clearInterval(stepTimerRef.current);
+    let stepIndex = 0;
+    stepTimerRef.current = setInterval(() => {
+      stepIndex += 1;
+      if (stepIndex >= LOADING_STEPS.length - 1) {
+        clearInterval(stepTimerRef.current);
+        stepTimerRef.current = null;
+        setCurrentStep(LOADING_STEPS.length - 1);
+      } else {
+        setCurrentStep(stepIndex);
+      }
     }, 1200);
 
-    try {
-      const userProvider = localStorage.getItem('priority_byok_provider') || 'auto';
-      const userApiKey = userProvider !== 'auto' ? (localStorage.getItem('priority_byok_key') || '') : '';
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
+    try {
       const res = await fetch('/api/prioritize', {
         method: 'POST',
         headers: {
@@ -308,26 +362,76 @@ export default function AnalyzePage() {
           'x-api-key': userApiKey,
         },
         body: JSON.stringify({ features: valid }),
+        signal: controller.signal,
       });
-      const data = await res.json();
-      clearInterval(stepTimer);
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (parseErr) {
+        // Keep HTTP 200 body/JSON failures on the outer error path; tolerate non-JSON error responses (e.g. 502/504)
+        if (res.ok) throw parseErr;
+      }
+      if (stepTimerRef.current) {
+        clearInterval(stepTimerRef.current);
+        stepTimerRef.current = null;
+      }
+
+      if (controller.signal.aborted) return;
 
       if (!res.ok) {
-        setError(data.error || 'Something went wrong. Please try again.');
+        setError(data?.error || 'Something went wrong. Please try again.');
         setLoading(false);
+        isSubmittingRef.current = false;
         return;
       }
 
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(cacheKey, JSON.stringify(data));
+      if (!data || typeof data !== 'object' || !Array.isArray(data.features)) {
+        setError('Received an invalid response from the server. Please try again.');
+        setLoading(false);
+        isSubmittingRef.current = false;
+        return;
       }
 
-      sessionStorage.setItem('priorityResults', JSON.stringify(data));
+      // Avoid permanently caching transient Offline Fallback Engine responses
+      if (
+        typeof window !== 'undefined' &&
+        Array.isArray(data?.features) &&
+        data?.model &&
+        data.model !== 'Offline Fallback Engine'
+      ) {
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify(data));
+        } catch {
+          // Non-fatal: quota exceeded or storage disabled should not discard valid results
+        }
+      }
+
+      try {
+        sessionStorage.setItem('priorityResults', JSON.stringify(data));
+      } catch {
+        setError('Unable to store analysis results in this browser session.');
+        setLoading(false);
+        isSubmittingRef.current = false;
+        return;
+      }
+
       router.push('/results');
-    } catch {
-      clearInterval(stepTimer);
+    } catch (err) {
+      if (stepTimerRef.current) {
+        clearInterval(stepTimerRef.current);
+        stepTimerRef.current = null;
+      }
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        isSubmittingRef.current = false;
+        return;
+      }
       setError('Network error. Check your connection and try again.');
       setLoading(false);
+      isSubmittingRef.current = false;
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
     }
   }
 
@@ -518,7 +622,7 @@ export default function AnalyzePage() {
               {features.length >= 10 ? 'Maximum Limit Reached (10/10)' : `+ Add Another Feature (${features.length}/10)`}
             </button>
 
-            {error && <div className={styles.errorMsg} role="alert">⚠️ {error}</div>}
+            {error && <div className={styles.error} role="alert">⚠️ {error}</div>}
 
             <button
               onClick={handleAnalyze}

@@ -20,6 +20,13 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
   const modalRef = useRef(null);
   const loginTabRef = useRef(null);
   const signupTabRef = useRef(null);
+  const attemptIdRef = useRef(0);
+
+  const handleDismiss = () => {
+    attemptIdRef.current += 1;
+    setIsSubmitting(false);
+    onClose();
+  };
 
   const handleTabKeyDown = (e) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
@@ -45,13 +52,19 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
 
   // Modal open/close lifecycle: manage focus trap, escape key, and focus restoration
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      attemptIdRef.current += 1;
+      setIsSubmitting(false);
+      return;
+    }
 
     const previousActiveElement = document.activeElement;
     closeBtnRef.current?.focus();
 
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
+        attemptIdRef.current += 1;
+        setIsSubmitting(false);
         onClose();
         return;
       }
@@ -80,6 +93,8 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
+      attemptIdRef.current += 1;
+      setIsSubmitting(false);
       window.removeEventListener('keydown', handleKeyDown);
       if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
         previousActiveElement.focus();
@@ -90,21 +105,29 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
   if (!isOpen) return null;
 
   async function handleGoogleSignIn() {
+    const attemptId = ++attemptIdRef.current;
     setErrorMsg('');
     setIsSubmitting(true);
     try {
       await signInWithGoogle();
-      if (onSuccess) onSuccess();
-      onClose();
     } catch (err) {
-      setErrorMsg(err.message || 'Google sign-in failed. Please try again.');
+      if (attemptIdRef.current === attemptId) {
+        setErrorMsg(err?.message || 'Google sign-in failed. Please try again.');
+      }
+      return;
     } finally {
-      setIsSubmitting(false);
+      if (attemptIdRef.current === attemptId) {
+        setIsSubmitting(false);
+      }
     }
+    if (attemptIdRef.current !== attemptId) return;
+    if (onSuccess) onSuccess();
+    onClose();
   }
 
   async function handleSubmit(e) {
     e.preventDefault();
+    const attemptId = ++attemptIdRef.current;
     setErrorMsg('');
     setIsSubmitting(true);
 
@@ -114,25 +137,31 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
       } else {
         await signupWithEmail(email, password, displayName);
       }
-      if (onSuccess) onSuccess();
-      onClose();
     } catch (err) {
-      let msg = err.message || 'Authentication failed.';
-      if (msg.includes('auth/invalid-credential') || msg.includes('auth/wrong-password')) {
-        msg = 'Invalid email or password.';
-      } else if (msg.includes('auth/user-not-found')) {
-        msg = 'No account found with this email.';
-      } else if (msg.includes('auth/email-already-in-use')) {
-        msg = 'An account with this email already exists.';
+      if (attemptIdRef.current === attemptId) {
+        let msg = err?.message || 'Authentication failed.';
+        if (msg.includes('auth/invalid-credential') || msg.includes('auth/wrong-password')) {
+          msg = 'Invalid email or password.';
+        } else if (msg.includes('auth/user-not-found')) {
+          msg = 'No account found with this email.';
+        } else if (msg.includes('auth/email-already-in-use')) {
+          msg = 'An account with this email already exists.';
+        }
+        setErrorMsg(msg);
       }
-      setErrorMsg(msg);
+      return;
     } finally {
-      setIsSubmitting(false);
+      if (attemptIdRef.current === attemptId) {
+        setIsSubmitting(false);
+      }
     }
+    if (attemptIdRef.current !== attemptId) return;
+    if (onSuccess) onSuccess();
+    onClose();
   }
 
   return (
-    <div className={styles.overlay} onClick={onClose}>
+    <div className={styles.overlay} onClick={handleDismiss}>
       <div
         ref={modalRef}
         className={styles.modal}
@@ -143,7 +172,7 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
       >
         <button
           ref={closeBtnRef}
-          onClick={onClose}
+          onClick={handleDismiss}
           className={styles.closeBtn}
           aria-label="Close authentication modal"
           title="Close authentication modal"

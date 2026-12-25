@@ -44,6 +44,20 @@ function hashString(str) {
   return Math.abs(hash).toString(36);
 }
 
+/** Safely read and validate mock history array from localStorage without destroying unreadable data */
+function readMockHistory() {
+  if (typeof window === 'undefined') return { items: [], corrupted: false };
+  try {
+    const raw = localStorage.getItem('priority_history_mock');
+    if (raw === null) return { items: [], corrupted: false };
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return { items: parsed, corrupted: false };
+    return { items: [], corrupted: true };
+  } catch {
+    return { items: [], corrupted: true };
+  }
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -69,12 +83,21 @@ export function AuthProvider({ children }) {
     } else {
       // Mock mode fallback
       if (typeof window !== 'undefined') {
-        const storedMockUser = localStorage.getItem('priority_mock_user');
-        if (storedMockUser) {
+        try {
+          const storedMockUser = localStorage.getItem('priority_mock_user');
+          if (storedMockUser) {
+            const parsedUser = JSON.parse(storedMockUser);
+            if (parsedUser && typeof parsedUser === 'object' && typeof parsedUser.uid === 'string') {
+              setUser(parsedUser);
+            } else {
+              localStorage.removeItem('priority_mock_user');
+            }
+          }
+        } catch {
           try {
-            setUser(JSON.parse(storedMockUser));
-          } catch {
             localStorage.removeItem('priority_mock_user');
+          } catch {
+            // Ignore storage removal errors
           }
         }
       }
@@ -222,26 +245,31 @@ export function AuthProvider({ children }) {
       throw new Error('You must be logged in to save prioritization history.');
     }
 
+    if (!sessionData || typeof sessionData !== 'object') {
+      throw new Error('Invalid session data.');
+    }
+
     // Security: Validate user.uid to prevent Firestore path traversal attacks (CWE-22)
     if (typeof user?.uid !== 'string' || !user.uid || !/^[a-zA-Z0-9_-]+$/.test(user.uid)) {
       throw new Error('Invalid user account ID.');
     }
 
+    const features = Array.isArray(sessionData.features) ? sessionData.features : [];
     const title =
       sessionData.title ||
-      (sessionData.features?.[0]?.name
-        ? `${sessionData.features[0].name}${sessionData.features.length > 1 ? ` +${sessionData.features.length - 1} more` : ''}`
+      (features[0]?.name
+        ? `${features[0].name}${features.length > 1 ? ` +${features.length - 1} more` : ''}`
         : 'Feature Prioritization');
 
-    const topFeature = sessionData.features?.[0]?.name || 'N/A';
-    const topRice = sessionData.features?.[0]?.rice_score || 0;
+    const topFeature = features[0]?.name || 'N/A';
+    const topRice = features[0]?.rice_score || 0;
 
     if (isFirebaseConfigured && db) {
       const historyCol = collection(db, 'users', user.uid, 'history');
       const docRef = await addDoc(historyCol, {
         title,
-        features: sessionData.features || [],
-        featureCount: sessionData.features?.length || 0,
+        features,
+        featureCount: features.length,
         topFeature,
         topRice,
         model: sessionData.model || 'meta/llama-3.3-70b-instruct',
@@ -250,13 +278,16 @@ export function AuthProvider({ children }) {
       return docRef.id;
     } else {
       // Demo Firestore mock
-      const mockHistory = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('priority_history_mock') || '[]') : [];
+      const { items: mockHistory, corrupted } = readMockHistory();
+      if (corrupted) {
+        throw new Error('Existing browser history could not be read. Refusing to overwrite it.');
+      }
       const newItem = {
         id: 'hist_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
         userId: user.uid,
         title,
-        features: sessionData.features || [],
-        featureCount: sessionData.features?.length || 0,
+        features,
+        featureCount: features.length,
         topFeature,
         topRice,
         model: sessionData.model || 'meta/llama-3.3-70b-instruct',
@@ -264,7 +295,11 @@ export function AuthProvider({ children }) {
       };
       mockHistory.unshift(newItem);
       if (typeof window !== 'undefined') {
-        localStorage.setItem('priority_history_mock', JSON.stringify(mockHistory));
+        try {
+          localStorage.setItem('priority_history_mock', JSON.stringify(mockHistory));
+        } catch {
+          throw new Error('Unable to save session to browser storage.');
+        }
       }
       return newItem.id;
     }
@@ -298,9 +333,12 @@ export function AuthProvider({ children }) {
       }
     } else {
       // Demo Firestore mock
-      if (typeof window === 'undefined') return [];
-      const mockHistory = JSON.parse(localStorage.getItem('priority_history_mock') || '[]');
-      return mockHistory.filter((item) => item.userId === user.uid);
+      const { items: mockHistory, corrupted } = readMockHistory();
+      if (corrupted) {
+        console.warn('[PriorityAI Auth] Stored browser history could not be parsed; preserving existing data.');
+        return [];
+      }
+      return mockHistory.filter((item) => item && item.userId === user.uid);
     }
   }, [user]);
 
@@ -322,9 +360,16 @@ export function AuthProvider({ children }) {
       await deleteDoc(docRef);
     } else {
       if (typeof window !== 'undefined') {
-        const mockHistory = JSON.parse(localStorage.getItem('priority_history_mock') || '[]');
-        const filtered = mockHistory.filter((item) => item.id !== id);
-        localStorage.setItem('priority_history_mock', JSON.stringify(filtered));
+        const { items: mockHistory, corrupted } = readMockHistory();
+        if (corrupted) {
+          throw new Error('Existing browser history could not be read. Refusing to modify it.');
+        }
+        const filtered = mockHistory.filter((item) => !(item && item.id === id && item.userId === user.uid));
+        try {
+          localStorage.setItem('priority_history_mock', JSON.stringify(filtered));
+        } catch {
+          throw new Error('Unable to update browser storage.');
+        }
       }
     }
   }, [user]);
