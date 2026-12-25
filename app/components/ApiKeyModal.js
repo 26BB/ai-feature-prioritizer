@@ -10,6 +10,7 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
   const [cacheCount, setCacheCount] = useState(0);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [cacheClearedSuccess, setCacheClearedSuccess] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   const closeBtnRef = useRef(null);
   const modalCardRef = useRef(null);
@@ -20,6 +21,7 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
     if (!isOpen) return;
 
     const previousActiveElement = document.activeElement;
+    setSaveError('');
 
     if (typeof window !== 'undefined') {
       try {
@@ -81,6 +83,7 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
       }
       setSavedSuccess(false);
       setCacheClearedSuccess(false);
+      setSaveError('');
       if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
         previousActiveElement.focus();
       }
@@ -111,7 +114,14 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
       // Security: Strip control and non-ISO-8859-1 chars and enforce max key length (256 chars) to prevent header injection (CWE-113) and fetch TypeErrors
       const cleanKey = apiKey.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 256);
 
+      let prevProvider = null;
+      let prevKey = null;
+      let snapshotted = false;
       try {
+        prevProvider = localStorage.getItem('priority_byok_provider');
+        prevKey = localStorage.getItem('priority_byok_key');
+        snapshotted = true;
+
         localStorage.setItem('priority_byok_provider', cleanProvider);
         if (cleanProvider === 'auto' || !cleanKey) {
           localStorage.removeItem('priority_byok_key');
@@ -119,10 +129,22 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
           localStorage.setItem('priority_byok_key', cleanKey);
         }
       } catch {
-        // Storage unavailable or quota exceeded
-        onClose();
+        // Roll back partial commit so provider and key stay paired
+        if (snapshotted) {
+          try {
+            if (prevProvider === null) localStorage.removeItem('priority_byok_provider');
+            else localStorage.setItem('priority_byok_provider', prevProvider);
+            if (prevKey === null) localStorage.removeItem('priority_byok_key');
+            else localStorage.setItem('priority_byok_key', prevKey);
+          } catch {
+            // Best-effort rollback only
+          }
+        }
+        setSavedSuccess(false);
+        setSaveError('Unable to save preferences to browser storage.');
         return;
       }
+      setSaveError('');
       setSavedSuccess(true);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
@@ -260,6 +282,11 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
         </div>
 
         <div className={styles.footer}>
+          {saveError && (
+            <span className={styles.savedBadge} style={{ color: 'var(--danger)' }} role="alert">
+              ⚠ {saveError}
+            </span>
+          )}
           {savedSuccess && (
             <span className={styles.savedBadge} role="status" aria-live="polite">
               ✅ Saved!

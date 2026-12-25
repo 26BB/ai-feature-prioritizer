@@ -294,8 +294,8 @@ export default function AnalyzePage() {
         // Strip non-ISO-8859-1/control chars so fetch headers never throw TypeError
         userApiKey = rawKey.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 256);
       } catch {
-        userProvider = 'auto';
-        userApiKey = '';
+        setError('Unable to read saved provider settings from browser storage.');
+        return;
       }
     }
 
@@ -364,7 +364,13 @@ export default function AnalyzePage() {
         body: JSON.stringify({ features: valid }),
         signal: controller.signal,
       });
-      const data = await res.json().catch(() => ({}));
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (parseErr) {
+        // Keep HTTP 200 body/JSON failures on the outer error path; tolerate non-JSON error responses (e.g. 502/504)
+        if (res.ok) throw parseErr;
+      }
       if (stepTimerRef.current) {
         clearInterval(stepTimerRef.current);
         stepTimerRef.current = null;
@@ -374,6 +380,13 @@ export default function AnalyzePage() {
 
       if (!res.ok) {
         setError(data?.error || 'Something went wrong. Please try again.');
+        setLoading(false);
+        isSubmittingRef.current = false;
+        return;
+      }
+
+      if (!data || typeof data !== 'object' || !Array.isArray(data.features)) {
+        setError('Received an invalid response from the server. Please try again.');
         setLoading(false);
         isSubmittingRef.current = false;
         return;

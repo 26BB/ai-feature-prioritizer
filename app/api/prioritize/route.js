@@ -44,6 +44,36 @@ const MAX_NAME_LENGTH = 200;
 const MAX_DESC_LENGTH = 1000;
 const MAX_CAT_LENGTH = 100;
 
+async function readBodyWithLimit(request, maxBytes) {
+  if (!request.body) {
+    const text = await request.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return { tooLarge: true, text: '' };
+    }
+    return { tooLarge: false, text };
+  }
+
+  const reader = request.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { tooLarge: true, text: '' };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return { tooLarge: false, text: Buffer.concat(chunks, totalBytes).toString('utf8') };
+}
+
 // Bolt optimization: Pre-allocate static Set at module scope to prevent re-instantiating Set object on every HTTP API request
 const ALLOWED_PROVIDERS = new Set(['auto', 'gemini', 'openai', 'groq', 'nvidia']);
 
@@ -68,7 +98,7 @@ export async function POST(request) {
       );
     }
 
-    // Security: Enforce bounded request payload size before buffering/parsing JSON (CWE-400)
+    // Security: Enforce bounded request payload size while streaming before buffering/parsing JSON (CWE-400)
     const contentLengthHeader = request.headers.get('content-length');
     if (contentLengthHeader) {
       const contentLength = Number(contentLengthHeader);
@@ -77,8 +107,8 @@ export async function POST(request) {
       }
     }
 
-    const rawBody = await request.text();
-    if (Buffer.byteLength(rawBody, 'utf8') > MAX_BODY_BYTES) {
+    const { tooLarge, text: rawBody } = await readBodyWithLimit(request, MAX_BODY_BYTES);
+    if (tooLarge) {
       return Response.json({ error: 'Request payload too large' }, { status: 413 });
     }
 

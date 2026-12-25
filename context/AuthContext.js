@@ -44,21 +44,17 @@ function hashString(str) {
   return Math.abs(hash).toString(36);
 }
 
-/** Safely read and validate mock history array from localStorage */
+/** Safely read and validate mock history array from localStorage without destroying unreadable data */
 function readMockHistory() {
-  if (typeof window === 'undefined') return [];
+  if (typeof window === 'undefined') return { items: [], corrupted: false };
   try {
-    const parsed = JSON.parse(localStorage.getItem('priority_history_mock') || '[]');
-    if (Array.isArray(parsed)) return parsed;
-    localStorage.removeItem('priority_history_mock');
-    return [];
+    const raw = localStorage.getItem('priority_history_mock');
+    if (raw === null) return { items: [], corrupted: false };
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return { items: parsed, corrupted: false };
+    return { items: [], corrupted: true };
   } catch {
-    try {
-      localStorage.removeItem('priority_history_mock');
-    } catch {
-      // Ignore storage removal errors
-    }
-    return [];
+    return { items: [], corrupted: true };
   }
 }
 
@@ -282,7 +278,10 @@ export function AuthProvider({ children }) {
       return docRef.id;
     } else {
       // Demo Firestore mock
-      const mockHistory = readMockHistory();
+      const { items: mockHistory, corrupted } = readMockHistory();
+      if (corrupted) {
+        throw new Error('Existing browser history could not be read. Refusing to overwrite it.');
+      }
       const newItem = {
         id: 'hist_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
         userId: user.uid,
@@ -334,7 +333,11 @@ export function AuthProvider({ children }) {
       }
     } else {
       // Demo Firestore mock
-      const mockHistory = readMockHistory();
+      const { items: mockHistory, corrupted } = readMockHistory();
+      if (corrupted) {
+        console.warn('[PriorityAI Auth] Stored browser history could not be parsed; preserving existing data.');
+        return [];
+      }
       return mockHistory.filter((item) => item && item.userId === user.uid);
     }
   }, [user]);
@@ -357,7 +360,10 @@ export function AuthProvider({ children }) {
       await deleteDoc(docRef);
     } else {
       if (typeof window !== 'undefined') {
-        const mockHistory = readMockHistory();
+        const { items: mockHistory, corrupted } = readMockHistory();
+        if (corrupted) {
+          throw new Error('Existing browser history could not be read. Refusing to modify it.');
+        }
         const filtered = mockHistory.filter((item) => !(item && item.id === id && item.userId === user.uid));
         try {
           localStorage.setItem('priority_history_mock', JSON.stringify(filtered));
