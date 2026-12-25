@@ -20,12 +20,16 @@ const PwaInstallPrompt = memo(function PwaInstallPrompt() {
     }
 
     // 2. Check if user dismissed prompt in the last 7 days
-    const dismissedTime = localStorage.getItem('pwa_prompt_dismissed');
-    if (dismissedTime) {
-      const SevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-      if (Date.now() - parseInt(dismissedTime, 10) < SevenDaysMs) {
-        return;
+    try {
+      const dismissedTime = localStorage.getItem('pwa_prompt_dismissed');
+      if (dismissedTime) {
+        const SevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+        if (Date.now() - parseInt(dismissedTime, 10) < SevenDaysMs) {
+          return;
+        }
       }
+    } catch {
+      // Storage unavailable (e.g., restricted/private mode)
     }
 
     // 3. Detect iOS platform for custom install guidance
@@ -51,7 +55,11 @@ const PwaInstallPrompt = memo(function PwaInstallPrompt() {
     const handleAppInstalled = () => {
       setDeferredPrompt(null);
       setIsVisible(false);
-      localStorage.setItem('pwa_installed', 'true');
+      try {
+        localStorage.setItem('pwa_installed', 'true');
+      } catch {
+        // Ignore storage write errors
+      }
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
@@ -66,27 +74,35 @@ const PwaInstallPrompt = memo(function PwaInstallPrompt() {
   const handleInstallClick = async () => {
     if (!deferredPrompt) return;
 
-    // Show native install prompt
-    deferredPrompt.prompt();
+    try {
+      // Show native install prompt
+      await deferredPrompt.prompt();
 
-    // Wait for user response
-    const { outcome } = await deferredPrompt.userChoice;
-    
-    if (outcome === 'accepted') {
-      console.log('User accepted the PWA install prompt');
-    } else {
-      console.log('User dismissed the PWA install prompt');
+      // Wait for user response
+      const { outcome } = await deferredPrompt.userChoice;
+
+      if (outcome === 'accepted') {
+        console.log('User accepted the PWA install prompt');
+      } else {
+        console.log('User dismissed the PWA install prompt');
+      }
+    } catch {
+      // Prompt may already be consumed or rejected by the browser
+    } finally {
+      // Clear saved prompt & hide banner
+      setDeferredPrompt(null);
+      setIsVisible(false);
     }
-
-    // Clear saved prompt & hide banner
-    setDeferredPrompt(null);
-    setIsVisible(false);
   };
 
   const handleDismiss = () => {
     setIsVisible(false);
     // Save dismissal timestamp
-    localStorage.setItem('pwa_prompt_dismissed', Date.now().toString());
+    try {
+      localStorage.setItem('pwa_prompt_dismissed', Date.now().toString());
+    } catch {
+      // Ignore storage write errors
+    }
   };
 
   if (!isVisible) return null;

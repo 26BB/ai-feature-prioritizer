@@ -75,33 +75,39 @@ const ScoreCard = memo(function ScoreCard({ feature, index }) {
 
       {/* RICE component mini-bars */}
       <div className={styles.riceComponents}>
-        {RICE_BARS.map((bar) => (
-          <div key={bar.label} className={styles.component}>
-            <div className={styles.componentHeader}>
-              <span className={styles.componentLabel}>{bar.label}</span>
-              <span className={styles.componentVal}>{feature[bar.field]}{bar.suffix}</span>
+        {RICE_BARS.map((bar) => {
+          const rawVal = Number(feature[bar.field]);
+          const widthPct = Number.isFinite(rawVal) && bar.max > 0
+            ? Math.max(0, Math.min(100, (rawVal / bar.max) * 100))
+            : 0;
+          return (
+            <div key={bar.label} className={styles.component}>
+              <div className={styles.componentHeader}>
+                <span className={styles.componentLabel}>{bar.label}</span>
+                <span className={styles.componentVal}>{feature[bar.field]}{bar.suffix}</span>
+              </div>
+              <div className={styles.componentBar}>
+                <div
+                  className={styles.componentFill}
+                  style={{
+                    width: `${widthPct}%`,
+                    background: bar.inverse
+                      ? (rawVal > 6 ? 'var(--danger)' : 'var(--secondary)')
+                      : 'var(--gradient-primary)',
+                  }}
+                />
+              </div>
             </div>
-            <div className={styles.componentBar}>
-              <div
-                className={styles.componentFill}
-                style={{
-                  width: `${(feature[bar.field] / bar.max) * 100}%`,
-                  background: bar.inverse
-                    ? (feature[bar.field] > 6 ? 'var(--danger)' : 'var(--secondary)')
-                    : 'var(--gradient-primary)',
-                }}
-              />
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {feature.reasoning && <p className={styles.reasoning}>&quot;{feature.reasoning}&quot;</p>}
 
-      {feature.risks?.length > 0 && (
+      {Array.isArray(feature.risks) && feature.risks.length > 0 && (
         <div className={styles.risks}>
-          {feature.risks.slice(0, 3).map((r) => (
-            <span key={r} className="tag-risk">⚠ {r}</span>
+          {feature.risks.slice(0, 3).map((r, i) => (
+            <span key={`${String(r)}_${i}`} className="tag-risk">⚠ {r}</span>
           ))}
         </div>
       )}
@@ -135,10 +141,10 @@ const RoadmapCard = memo(function RoadmapCard({ feature }) {
 
       {feature.reasoning && <p className={styles.roadmapReason}>&quot;{feature.reasoning}&quot;</p>}
 
-      {feature.risks?.length > 0 && (
+      {Array.isArray(feature.risks) && feature.risks.length > 0 && (
         <div className={styles.risks}>
-          {feature.risks.slice(0, 2).map((r) => (
-            <span key={r} className="tag-risk">⚠ {r}</span>
+          {feature.risks.slice(0, 2).map((r, i) => (
+            <span key={`${String(r)}_${i}`} className="tag-risk">⚠ {r}</span>
           ))}
         </div>
       )}
@@ -154,12 +160,22 @@ export default function Results() {
   const [data, setData]           = useState(null);
   const [activeTab, setActiveTab] = useState(0);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [pendingSave, setPendingSave] = useState(false);
   const [saveStatus, setSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
   const [csvExported, setCsvExported] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const chartRef                  = useRef(null);
   const chartInstance             = useRef(null);
   const tabRefs                   = useRef([]);
+  const csvTimerRef               = useRef(null);
+  const copyTimerRef              = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (csvTimerRef.current) clearTimeout(csvTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   // Bolt optimization: Memoized tab navigation keyboard handler preserves function reference stability across re-renders
   const handleTabKeyDown = useCallback((e, index) => {
@@ -183,12 +199,12 @@ export default function Results() {
 
   // ─── Load results from sessionStorage on mount (ensures SSR hydration safety) ───
   useEffect(() => {
-    const raw = sessionStorage.getItem('priorityResults');
-    if (!raw) {
-      router.push('/');
-      return;
-    }
     try {
+      const raw = sessionStorage.getItem('priorityResults');
+      if (!raw) {
+        router.push('/');
+        return;
+      }
       const parsed = JSON.parse(raw);
       // Security: Validate schema structure to prevent component crashes/state tampering from malformed web storage
       if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.features)) {
@@ -196,8 +212,12 @@ export default function Results() {
       }
       setData(parsed);
     } catch {
-      // Corrupt sessionStorage data — send user back to start
-      sessionStorage.removeItem('priorityResults');
+      // Corrupt or inaccessible sessionStorage data — send user back to start
+      try {
+        sessionStorage.removeItem('priorityResults');
+      } catch {
+        // Ignore storage errors
+      }
       router.push('/');
     }
   }, [router]);
@@ -205,9 +225,12 @@ export default function Results() {
   // ─── Draw Chart.js bubble chart when Matrix tab is active ─────────────────
   useEffect(() => {
     if (activeTab !== 1 || !data || !chartRef.current) return;
+    let cancelled = false;
 
     async function drawChart() {
       const { Chart, registerables } = await import('chart.js');
+      if (cancelled || !chartRef.current) return;
+
       if (!isChartRegistered) {
         Chart.register(...registerables);
         isChartRegistered = true;
@@ -220,10 +243,11 @@ export default function Results() {
       }
 
       const datasets = data.features.map((f) => {
-        const sprintKey   = f.sprint?.toUpperCase() ?? 'LATER';
-        const colors      = BUBBLE_COLORS[sprintKey] ?? BUBBLE_COLORS.LATER;
+        const sprintKey    = typeof f.sprint === 'string' ? f.sprint.toUpperCase() : 'LATER';
+        const colors       = BUBBLE_COLORS[sprintKey] ?? BUBBLE_COLORS.LATER;
+        const score        = Number(f.rice_score);
         // ponytail: bubble radius is a linear approximation of RICE score; not log-scaled
-        const bubbleRadius = Math.max(8, Math.min(30, f.rice_score / 40));
+        const bubbleRadius = Number.isFinite(score) ? Math.max(8, Math.min(30, score / 40)) : 8;
 
         return {
           label:           f.name,
@@ -281,8 +305,9 @@ export default function Results() {
 
     drawChart();
 
-    // Cleanup: destroy chart when tab changes or component unmounts
+    // Cleanup: cancel pending import and destroy chart when tab changes or component unmounts
     return () => {
+      cancelled = true;
       if (chartInstance.current) {
         chartInstance.current.destroy();
         chartInstance.current = null;
@@ -310,26 +335,41 @@ export default function Results() {
     const csv  = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const url  = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     const link = Object.assign(document.createElement('a'), { href: url, download: 'priority-ai-results.csv' });
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 
     setCsvExported(true);
-    setTimeout(() => setCsvExported(false), 2000);
+    if (csvTimerRef.current) clearTimeout(csvTimerRef.current);
+    csvTimerRef.current = setTimeout(() => {
+      csvTimerRef.current = null;
+      setCsvExported(false);
+    }, 2000);
   }, [data]);
 
-  const copySummary = useCallback(() => {
-    if (!data?.features) return;
+  const copySummary = useCallback(async () => {
+    if (!data?.features || !navigator.clipboard?.writeText) return;
     const listText = data.features
       .map((f, i) => `${i + 1}. ${f.name} — RICE: ${f.rice_score} [${f.sprint || 'LATER'}]`)
       .join('\n');
     const fullText = `📊 PriorityAI RICE Scorecard Summary:\n\n${listText}`;
-    navigator.clipboard.writeText(fullText);
-    setCopiedSummary(true);
-    setTimeout(() => setCopiedSummary(false), 2000);
+    try {
+      await navigator.clipboard.writeText(fullText);
+      setCopiedSummary(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedSummary(false);
+      }, 2000);
+    } catch {
+      // Clipboard write may fail if permission is denied or page is unfocused
+    }
   }, [data]);
 
   // Bolt optimization: Stable useCallback modal handlers preserve React.memo equality for AuthModal
   const handleCloseAuthModal = useCallback(() => setIsAuthModalOpen(false), []);
+  const handleAuthSuccess = useCallback(() => setPendingSave(true), []);
 
   // ─── Save session to history ─────────────────────────────────────────────
   const handleSaveToHistory = useCallback(async () => {
@@ -346,6 +386,14 @@ export default function Results() {
       setSaveStatus('error');
     }
   }, [user, data, saveSessionToHistory]);
+
+  // Trigger pending save once AuthContext propagates the newly signed-in user
+  useEffect(() => {
+    if (pendingSave && user && data) {
+      setPendingSave(false);
+      handleSaveToHistory();
+    }
+  }, [pendingSave, user, data, handleSaveToHistory]);
 
   // ─── Derived data (Bolt optimization: memoized to prevent recalculation on tab switches / re-renders) ───
   const groups = useMemo(() => (data ? groupBySprint(data.features) : { NOW: [], NEXT: [], LATER: [] }), [data]);
@@ -369,7 +417,7 @@ export default function Results() {
       <AuthModal
         isOpen={isAuthModalOpen}
         onClose={handleCloseAuthModal}
-        onSuccess={handleSaveToHistory}
+        onSuccess={handleAuthSuccess}
       />
 
       {/* ── Navbar ── */}
@@ -400,15 +448,25 @@ export default function Results() {
                 ? 'Saving session to history'
                 : saveStatus === 'saved'
                 ? 'Session saved to history'
+                : saveStatus === 'error'
+                ? 'Failed to save session. Retry saving to history'
                 : 'Save prioritization session to history'
             }
             title={
               saveStatus === 'saved'
                 ? 'Session saved to history'
+                : saveStatus === 'error'
+                ? 'Failed to save session — click to retry'
                 : 'Save prioritization session to history'
             }
           >
-            {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? '✓ Saved' : '💾 Save History'}
+            {saveStatus === 'saving'
+              ? 'Saving...'
+              : saveStatus === 'saved'
+              ? '✓ Saved'
+              : saveStatus === 'error'
+              ? '⚠ Retry Save'
+              : '💾 Save History'}
           </button>
           <button
             onClick={copySummary}

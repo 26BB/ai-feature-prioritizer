@@ -94,13 +94,14 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
     setIsSubmitting(true);
     try {
       await signInWithGoogle();
-      if (onSuccess) onSuccess();
-      onClose();
     } catch (err) {
-      setErrorMsg(err.message || 'Google sign-in failed. Please try again.');
+      setErrorMsg(err?.message || 'Google sign-in failed. Please try again.');
+      return;
     } finally {
       setIsSubmitting(false);
     }
+    onClose();
+    if (onSuccess) onSuccess();
   }
 
   async function handleSubmit(e) {
@@ -114,10 +115,8 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
       } else {
         await signupWithEmail(email, password, displayName);
       }
-      if (onSuccess) onSuccess();
-      onClose();
     } catch (err) {
-      let msg = err.message || 'Authentication failed.';
+      let msg = err?.message || 'Authentication failed.';
       if (msg.includes('auth/invalid-credential') || msg.includes('auth/wrong-password')) {
         msg = 'Invalid email or password.';
       } else if (msg.includes('auth/user-not-found')) {
@@ -126,9 +125,12 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
         msg = 'An account with this email already exists.';
       }
       setErrorMsg(msg);
+      return;
     } finally {
       setIsSubmitting(false);
     }
+    onClose();
+    if (onSuccess) onSuccess();
   }
 
   return (

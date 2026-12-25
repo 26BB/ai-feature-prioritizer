@@ -13,6 +13,8 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
 
   const closeBtnRef = useRef(null);
   const modalCardRef = useRef(null);
+  const saveTimerRef = useRef(null);
+  const clearTimerRef = useRef(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -20,13 +22,19 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
     const previousActiveElement = document.activeElement;
 
     if (typeof window !== 'undefined') {
-      const storedProvider = localStorage.getItem('priority_byok_provider') || 'auto';
-      const storedKey = localStorage.getItem('priority_byok_key') || '';
-      setProvider(storedProvider);
-      setApiKey(storedKey);
+      try {
+        const storedProvider = localStorage.getItem('priority_byok_provider') || 'auto';
+        const storedKey = localStorage.getItem('priority_byok_key') || '';
+        setProvider(storedProvider);
+        setApiKey(storedKey);
 
-      // Count cached items
-      updateCacheCount();
+        // Count cached items
+        updateCacheCount();
+      } catch {
+        setProvider('auto');
+        setApiKey('');
+        setCacheCount(0);
+      }
     }
 
     // Set initial focus to close button for keyboard/screen reader accessibility
@@ -63,6 +71,16 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (clearTimerRef.current) {
+        clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+      setSavedSuccess(false);
+      setCacheClearedSuccess(false);
       if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
         previousActiveElement.focus();
       }
@@ -72,31 +90,43 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
   // Bolt optimization: Single O(N) pass using Object.keys(localStorage) avoids O(N²) index lookup traversals with localStorage.key(i)
   function updateCacheCount() {
     if (typeof window === 'undefined') return;
-    const keys = Object.keys(localStorage);
-    let count = 0;
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i].startsWith('rice_cache_')) {
-        count++;
+    try {
+      const keys = Object.keys(localStorage);
+      let count = 0;
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i].startsWith('rice_cache_')) {
+          count++;
+        }
       }
+      setCacheCount(count);
+    } catch {
+      setCacheCount(0);
     }
-    setCacheCount(count);
   }
 
   function handleSave() {
     if (typeof window !== 'undefined') {
       const ALLOWED_PROVIDERS = new Set(['auto', 'gemini', 'openai', 'groq', 'nvidia']);
       const cleanProvider = ALLOWED_PROVIDERS.has(provider) ? provider : 'auto';
-      // Security: Strip control chars (\x00-\x1F, \x7F) and enforce max key length (256 chars) to prevent stored HTTP header injection (CWE-113)
-      const cleanKey = apiKey.replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 256);
+      // Security: Strip control and non-ISO-8859-1 chars and enforce max key length (256 chars) to prevent header injection (CWE-113) and fetch TypeErrors
+      const cleanKey = apiKey.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 256);
 
-      localStorage.setItem('priority_byok_provider', cleanProvider);
-      if (cleanProvider === 'auto' || !cleanKey) {
-        localStorage.removeItem('priority_byok_key');
-      } else {
-        localStorage.setItem('priority_byok_key', cleanKey);
+      try {
+        localStorage.setItem('priority_byok_provider', cleanProvider);
+        if (cleanProvider === 'auto' || !cleanKey) {
+          localStorage.removeItem('priority_byok_key');
+        } else {
+          localStorage.setItem('priority_byok_key', cleanKey);
+        }
+      } catch {
+        // Storage unavailable or quota exceeded
+        onClose();
+        return;
       }
       setSavedSuccess(true);
-      setTimeout(() => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
         setSavedSuccess(false);
         onClose();
       }, 600);
@@ -106,16 +136,22 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
   // Bolt optimization: Direct removal in single O(N) pass avoids intermediate key array allocation & O(N²) key indexing
   function handleClearCache() {
     if (typeof window !== 'undefined') {
-      const keys = Object.keys(localStorage);
-      for (let i = 0; i < keys.length; i++) {
-        if (keys[i].startsWith('rice_cache_')) {
-          localStorage.removeItem(keys[i]);
+      try {
+        const keys = Object.keys(localStorage);
+        for (let i = 0; i < keys.length; i++) {
+          if (keys[i].startsWith('rice_cache_')) {
+            localStorage.removeItem(keys[i]);
+          }
         }
+      } catch {
+        return;
       }
       // Bolt optimization: Directly set count to 0 instead of running O(N) localStorage scan
       setCacheCount(0);
       setCacheClearedSuccess(true);
-      setTimeout(() => {
+      if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = setTimeout(() => {
+        clearTimerRef.current = null;
         setCacheClearedSuccess(false);
       }, 1800);
     }
@@ -176,6 +212,7 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
                   type={showKey ? 'text' : 'password'}
                   placeholder={`Paste your ${provider.toUpperCase()} key...`}
                   value={apiKey}
+                  maxLength={256}
                   onChange={(e) => setApiKey(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
