@@ -12,8 +12,8 @@
   const MAX_ERRORS = 10;
   const MAX_ERROR_MSG_LEN = 500;
 
-  // Security: Redact API keys, bearer/JWT tokens, query/JSON secrets in error logs (CWE-532)
-  const API_KEY_PATTERNS = /(?:sk-|gsk_|nvapi-|AIzaSy)[a-zA-Z0-9_\-=]{8,}|Bearer\s+[^\s"',}]+|(?<=[?&](?:key|api_key|token|secret|auth)=)[^&\s"']+|(?<=["']?(?:api[_-]?key|x-api-key|token|secret|authorization)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',}]+/gi;
+  // Security: Redact API keys, bearer/JWT tokens, query/JSON/bare assignment secrets in error logs (CWE-532)
+  const API_KEY_PATTERNS = /(?:sk-|gsk_|nvapi-|AIzaSy)[a-zA-Z0-9_\-=]{8,}|Bearer\s+[^\s"',}]+|(?<=[?&](?:key|api_key|token|secret|auth)=)[^&\s"']+|(?<=["']?\b(?:api[_-]?key|x-api-key|token|secret|auth|authorization|key)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',}]+/gi;
   function sanitizeErrorMsg(msg) {
     return String(msg || '')
       .slice(0, MAX_ERROR_MSG_LEN)
@@ -292,8 +292,12 @@
   // 5. DOM Elements & State
   let selectedType = "Bug";
   let autoCloseTimer = null;
+  let submitRequestId = 0;
+  let activeFetchController = null;
+  let previousActiveElement = null;
   const triggerBtn = document.getElementById('fbTriggerBtn');
   const overlay = document.getElementById('fbModalOverlay');
+  const card = overlay.querySelector('.feedback-card');
   const closeBtn = document.getElementById('fbCloseBtn');
   const submitBtn = document.getElementById('fbSubmitBtn');
   const messageInput = document.getElementById('fbMessage');
@@ -306,6 +310,7 @@
 
   // Toggle Modal
   triggerBtn.addEventListener('click', () => {
+    previousActiveElement = document.activeElement;
     overlay.classList.add('active');
     errorMsg.style.display = 'none';
     errorMsg.textContent = '';
@@ -318,6 +323,11 @@
   });
 
   const closeModal = () => {
+    submitRequestId += 1;
+    if (activeFetchController) {
+      activeFetchController.abort();
+      activeFetchController = null;
+    }
     if (autoCloseTimer) {
       clearTimeout(autoCloseTimer);
       autoCloseTimer = null;
@@ -330,6 +340,11 @@
     messageInput.value = '';
     submitBtn.disabled = false;
     submitBtn.textContent = "Send to Team";
+    const restoreTarget = previousActiveElement && typeof previousActiveElement.focus === 'function'
+      ? previousActiveElement
+      : triggerBtn;
+    previousActiveElement = null;
+    restoreTarget.focus();
   };
 
   closeBtn.addEventListener('click', closeModal);
@@ -337,8 +352,29 @@
     if (e.target === overlay) closeModal();
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && overlay.classList.contains('active')) {
+    if (!overlay.classList.contains('active')) return;
+    if (e.key === 'Escape') {
       closeModal();
+      return;
+    }
+    if (e.key === 'Tab' && card) {
+      const focusables = card.querySelectorAll(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (!card.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   });
 
@@ -370,6 +406,11 @@
       return;
     }
 
+    const reqId = ++submitRequestId;
+    if (activeFetchController) activeFetchController.abort();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeFetchController = controller;
+
     errorMsg.style.display = 'none';
     errorMsg.textContent = '';
     submitBtn.disabled = true;
@@ -390,27 +431,35 @@
       const res = await fetch(webhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: controller ? controller.signal : undefined
       });
+      if (reqId !== submitRequestId) return;
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
     } catch (err) {
+      if (reqId !== submitRequestId || (err && err.name === 'AbortError')) return;
       console.warn("Feedback submission failed:", err);
       errorMsg.textContent = "Could not send feedback right now. Please try again later.";
       errorMsg.style.display = 'block';
       submitBtn.disabled = false;
       submitBtn.textContent = "Send to Team";
       return;
+    } finally {
+      if (activeFetchController === controller) {
+        activeFetchController = null;
+      }
     }
 
+    if (reqId !== submitRequestId) return;
     formContainer.style.display = 'none';
     successMsg.style.display = 'block';
 
     if (autoCloseTimer) clearTimeout(autoCloseTimer);
     autoCloseTimer = setTimeout(() => {
       autoCloseTimer = null;
-      closeModal();
+      if (reqId === submitRequestId) closeModal();
     }, 2200);
   });
 })();

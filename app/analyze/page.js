@@ -25,7 +25,7 @@ const makeEmptyFeature = () => ({
 });
 
 // Bolt optimization: Single-pass inline string hashing avoids extra intermediate string allocations (.join('||'))
-function generateCacheKey(features, provider = 'auto') {
+function generateCacheKey(features, provider = 'auto', hasByokKey = false) {
   const list = Array.isArray(features) ? features : [];
   const items = new Array(list.length);
   for (let i = 0; i < list.length; i++) {
@@ -36,7 +36,7 @@ function generateCacheKey(features, provider = 'auto') {
     items[i] = JSON.stringify([name, desc, cat]);
   }
   items.sort();
-  items.unshift(String(provider || 'auto'));
+  items.unshift(`${String(provider || 'auto')}:${hasByokKey ? 'byok' : 'server'}`);
 
   let hash = 0;
   for (let i = 0; i < items.length; i++) {
@@ -50,7 +50,7 @@ function generateCacheKey(features, provider = 'auto') {
       hash = ((hash << 5) - hash + str.charCodeAt(j)) | 0;
     }
   }
-  return 'rice_cache_' + Math.abs(hash).toString(36);
+  return 'rice_cache_v2_' + Math.abs(hash).toString(36);
 }
 
 // Bolt optimization: Memoized FeatureCard component prevents re-rendering unedited cards on form typing (reduces re-renders by up to 90%)
@@ -342,15 +342,28 @@ export default function AnalyzePage() {
       list.length > 0 &&
       list.every((item) => item && typeof item === 'object' && !Array.isArray(item));
 
-    const cacheKey = generateCacheKey(valid, userProvider);
+    const hasByokKey = userProvider !== 'auto' && Boolean(userApiKey);
+    const matchesExpectedSource = (model) =>
+      typeof model === 'string' &&
+      model.length > 0 &&
+      model !== 'Offline Fallback Engine' &&
+      (!hasByokKey || model.startsWith('BYOK'));
+
+    const cacheKey = generateCacheKey(valid, userProvider, hasByokKey);
     if (typeof window !== 'undefined') {
       let parsedCache = null;
       try {
         const cached = localStorage.getItem(cacheKey);
         if (cached) {
           const parsed = JSON.parse(cached);
-          // Security: Validate schema structure of cached data before using
-          if (!parsed || typeof parsed !== 'object' || !isValidFeaturesList(parsed.features)) {
+          // Security: Validate schema structure and expected provider source before using cached data
+          if (
+            !parsed ||
+            typeof parsed !== 'object' ||
+            parsed.cacheVersion !== 2 ||
+            !isValidFeaturesList(parsed.features) ||
+            !matchesExpectedSource(parsed.model)
+          ) {
             throw new Error('Invalid cache structure');
           }
           parsedCache = parsed;
@@ -414,12 +427,13 @@ export default function AnalyzePage() {
         // Keep HTTP 200 body/JSON failures on the outer error path; tolerate non-JSON error responses (e.g. 502/504)
         if (res.ok) throw parseErr;
       }
+
+      if (controller.signal.aborted || abortControllerRef.current !== controller) return;
+
       if (stepTimerRef.current) {
         clearInterval(stepTimerRef.current);
         stepTimerRef.current = null;
       }
-
-      if (controller.signal.aborted) return;
 
       if (!res.ok) {
         setError(data?.error || 'Something went wrong. Please try again.');
@@ -436,15 +450,9 @@ export default function AnalyzePage() {
       }
 
       // Avoid permanently caching transient Offline Fallback Engine or BYOK-fallthrough responses
-      const usedExpectedByok = !userApiKey || userProvider === 'auto' || (typeof data.model === 'string' && data.model.startsWith('BYOK'));
-      if (
-        typeof window !== 'undefined' &&
-        data?.model &&
-        data.model !== 'Offline Fallback Engine' &&
-        usedExpectedByok
-      ) {
+      if (typeof window !== 'undefined' && matchesExpectedSource(data.model)) {
         try {
-          localStorage.setItem(cacheKey, JSON.stringify(data));
+          localStorage.setItem(cacheKey, JSON.stringify({ ...data, cacheVersion: 2 }));
         } catch {
           // Non-fatal: quota exceeded or storage disabled should not discard valid results
         }
@@ -461,13 +469,12 @@ export default function AnalyzePage() {
 
       router.push('/results');
     } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || abortControllerRef.current !== controller) {
+        return;
+      }
       if (stepTimerRef.current) {
         clearInterval(stepTimerRef.current);
         stepTimerRef.current = null;
-      }
-      if (err?.name === 'AbortError' || controller.signal.aborted) {
-        isSubmittingRef.current = false;
-        return;
       }
       setError('Network error. Check your connection and try again.');
       setLoading(false);

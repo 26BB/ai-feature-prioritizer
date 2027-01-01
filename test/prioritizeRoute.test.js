@@ -121,7 +121,33 @@ test('POST /api/prioritize processes valid features array successfully', async (
   assert.ok(data.model);
 });
 
-test('POST /api/prioritize falls back whitespace x-real-ip to default bucket and rate-limits after 10 requests', async () => {
+test('POST /api/prioritize falls back whitespace x-real-ip to x-forwarded-for and rate-limits default bucket', async () => {
+  // Use a raw header accessor because Fetch Headers strips surrounding whitespace before POST runs
+  const reqWithWhitespaceRealIp = {
+    headers: {
+      get(name) {
+        const key = String(name).toLowerCase();
+        if (key === 'content-type') return 'application/json';
+        if (key === 'x-real-ip') return '   ';
+        if (key === 'x-forwarded-for') return ' 198.51.100.7 , 10.0.0.99 ';
+        return null;
+      },
+    },
+    body: null,
+    text: async () => 'null',
+    signal: undefined,
+  };
+  for (let i = 0; i < 10; i++) {
+    const res = await POST(reqWithWhitespaceRealIp);
+    assert.strictEqual(res.status, 400);
+  }
+  const forwardedBlocked = await POST(new Request('http://localhost/api/prioritize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-real-ip': '198.51.100.7' },
+    body: 'null',
+  }));
+  assert.strictEqual(forwardedBlocked.status, 429);
+
   for (let i = 0; i < 10; i++) {
     const req = new Request('http://localhost/api/prioritize', {
       method: 'POST',

@@ -12,13 +12,17 @@ function readStoredProviderKeys() {
     storedProvider = ALLOWED_PROVIDERS.has(rawProvider) ? rawProvider : 'auto';
     const rawMap = localStorage.getItem('priority_byok_keys');
     if (rawMap) {
-      const parsed = JSON.parse(rawMap);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        for (const p of ALLOWED_PROVIDERS) {
-          if (p !== 'auto' && typeof parsed[p] === 'string') {
-            keysByProvider[p] = parsed[p];
+      try {
+        const parsed = JSON.parse(rawMap);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const p of ALLOWED_PROVIDERS) {
+            if (p !== 'auto' && typeof parsed[p] === 'string') {
+              keysByProvider[p] = parsed[p];
+            }
           }
         }
+      } catch {
+        // Ignore corrupt key map so a usable legacy key can still be migrated
       }
     }
     // Migrate legacy single key into the saved provider slot if no map entry exists yet

@@ -596,13 +596,12 @@ export default function Results() {
                 <span className={`${styles.ql} ${styles.qlBR}`}>💸 Money Pit</span>
               </div>
               <div className={styles.chartContainer}>
-                {chartError ? (
+                {chartError && (
                   <div role="alert" style={{ padding: '40px', textAlign: 'center', color: 'var(--danger)' }}>
                     {chartError}
                   </div>
-                ) : (
-                  <canvas ref={chartRef} />
                 )}
+                <canvas ref={chartRef} style={{ display: chartError ? 'none' : 'block' }} />
               </div>
             </div>
           )}

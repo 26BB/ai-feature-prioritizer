@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback, memo } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef, memo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
@@ -130,25 +130,31 @@ export default function HistoryPage() {
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState('');
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const loadRequestIdRef = useRef(0);
 
   // Bolt optimization: Stable useCallback modal handler preserves React.memo equality for AuthModal
   const handleCloseAuthModal = useCallback(() => setIsAuthModalOpen(false), []);
 
-  const loadHistory = useCallback(async (isCancelled = () => false) => {
+  const loadHistory = useCallback(async () => {
+    const requestId = ++loadRequestIdRef.current;
     if (user) {
       setFetching(true);
       setFetchError('');
       try {
         const data = await getUserHistory();
-        if (!isCancelled()) setHistory(Array.isArray(data) ? data : []);
+        if (requestId === loadRequestIdRef.current) {
+          setHistory(Array.isArray(data) ? data : []);
+        }
       } catch (err) {
         console.error('Failed to load history:', err);
-        if (!isCancelled()) {
+        if (requestId === loadRequestIdRef.current) {
           setHistory([]);
           setFetchError('Unable to load your saved history right now. Please try again.');
         }
       } finally {
-        if (!isCancelled()) setFetching(false);
+        if (requestId === loadRequestIdRef.current) {
+          setFetching(false);
+        }
       }
     } else {
       setHistory([]);
@@ -158,10 +164,9 @@ export default function HistoryPage() {
   }, [user, getUserHistory]);
 
   useEffect(() => {
-    let cancelled = false;
-    loadHistory(() => cancelled);
+    loadHistory();
     return () => {
-      cancelled = true;
+      loadRequestIdRef.current += 1;
     };
   }, [loadHistory]);
 

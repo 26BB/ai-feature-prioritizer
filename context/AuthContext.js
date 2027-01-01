@@ -132,6 +132,26 @@ export function AuthProvider({ children }) {
       if (typeof window !== 'undefined') {
         try {
           localStorage.setItem('priority_mock_user', JSON.stringify(mockUser));
+          const { items: mockHistory, corrupted } = readMockHistory();
+          if (!corrupted) {
+            let migrated = false;
+            const updatedHistory = mockHistory.map((item) => {
+              if (
+                item &&
+                typeof item === 'object' &&
+                typeof item.userId === 'string' &&
+                item.userId.startsWith('demo_google_user_') &&
+                item.userId !== mockUser.uid
+              ) {
+                migrated = true;
+                return { ...item, userId: mockUser.uid };
+              }
+              return item;
+            });
+            if (migrated) {
+              localStorage.setItem('priority_history_mock', JSON.stringify(updatedHistory));
+            }
+          }
         } catch {
           // Non-fatal: keep in-memory session when browser storage is blocked
         }
