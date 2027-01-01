@@ -120,16 +120,21 @@ export function AuthProvider({ children }) {
       setUser(formatted);
       return formatted;
     } else {
-      // Demo Google login
+      // Demo Google login (deterministic UID prevents orphaning saved demo history across re-logins)
+      const mockEmail = 'alex.rivera@growthpm.ai';
       const mockUser = {
-        uid: 'demo_google_user_' + Date.now().toString(36),
-        email: 'alex.rivera@growthpm.ai',
+        uid: 'demo_google_user_' + hashString(mockEmail),
+        email: mockEmail,
         displayName: 'Alex Rivera (Demo)',
         photoURL: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80',
         providerId: 'google.com',
       };
       if (typeof window !== 'undefined') {
-        localStorage.setItem('priority_mock_user', JSON.stringify(mockUser));
+        try {
+          localStorage.setItem('priority_mock_user', JSON.stringify(mockUser));
+        } catch {
+          // Non-fatal: keep in-memory session when browser storage is blocked
+        }
       }
       setUser(mockUser);
       return mockUser;
@@ -175,7 +180,11 @@ export function AuthProvider({ children }) {
         providerId: 'password',
       };
       if (typeof window !== 'undefined') {
-        localStorage.setItem('priority_mock_user', JSON.stringify(mockUser));
+        try {
+          localStorage.setItem('priority_mock_user', JSON.stringify(mockUser));
+        } catch {
+          // Non-fatal: keep in-memory session when browser storage is blocked
+        }
       }
       setUser(mockUser);
       return mockUser;
@@ -220,7 +229,11 @@ export function AuthProvider({ children }) {
         providerId: 'password',
       };
       if (typeof window !== 'undefined') {
-        localStorage.setItem('priority_mock_user', JSON.stringify(mockUser));
+        try {
+          localStorage.setItem('priority_mock_user', JSON.stringify(mockUser));
+        } catch {
+          // Non-fatal: keep in-memory session when browser storage is blocked
+        }
       }
       setUser(mockUser);
       return mockUser;
@@ -232,7 +245,11 @@ export function AuthProvider({ children }) {
       await firebaseSignOut(auth);
     } else {
       if (typeof window !== 'undefined') {
-        localStorage.removeItem('priority_mock_user');
+        try {
+          localStorage.removeItem('priority_mock_user');
+        } catch {
+          // Non-fatal: still clear React user state
+        }
       }
     }
     setUser(null);
@@ -254,15 +271,27 @@ export function AuthProvider({ children }) {
       throw new Error('Invalid user account ID.');
     }
 
-    const features = Array.isArray(sessionData.features) ? sessionData.features : [];
+    const features = Array.isArray(sessionData.features)
+      ? sessionData.features.filter((f) => f && typeof f === 'object' && !Array.isArray(f))
+      : [];
+
+    let topFeature = 'N/A';
+    let topRice = 0;
+    for (let i = 0; i < features.length; i++) {
+      const f = features[i];
+      const score = Number(f.rice_score);
+      const validScore = Number.isFinite(score) ? score : 0;
+      if (i === 0 || validScore > topRice) {
+        topRice = validScore;
+        topFeature = f.name || 'N/A';
+      }
+    }
+
     const title =
       sessionData.title ||
       (features[0]?.name
         ? `${features[0].name}${features.length > 1 ? ` +${features.length - 1} more` : ''}`
         : 'Feature Prioritization');
-
-    const topFeature = features[0]?.name || 'N/A';
-    const topRice = features[0]?.rice_score || 0;
 
     if (isFirebaseConfigured && db) {
       const historyCol = collection(db, 'users', user.uid, 'history');
@@ -311,48 +340,45 @@ export function AuthProvider({ children }) {
     // Security: Validate user.uid to prevent Firestore path traversal attacks (CWE-22)
     if (typeof user?.uid !== 'string' || !user.uid || !/^[a-zA-Z0-9_-]+$/.test(user.uid)) {
       console.warn('[PriorityAI Auth] Invalid or potentially malicious user ID rejected:', user?.uid);
-      return [];
+      throw new Error('Invalid user account ID.');
     }
 
     if (isFirebaseConfigured && db) {
-      try {
-        const historyCol = collection(db, 'users', user.uid, 'history');
-        const q = query(historyCol, orderBy('createdAt', 'desc'));
-        const snapshot = await getDocs(q);
-        return snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            ...data,
-            createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : data.createdAt || new Date().toISOString(),
-          };
-        });
-      } catch (err) {
-        console.error('[PriorityAI Firestore] Failed to fetch user history:', err);
-        return [];
-      }
+      const historyCol = collection(db, 'users', user.uid, 'history');
+      const q = query(historyCol, orderBy('createdAt', 'desc'));
+      const snapshot = await getDocs(q);
+      return snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ...data,
+          createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : data.createdAt || new Date().toISOString(),
+        };
+      });
     } else {
       // Demo Firestore mock
       const { items: mockHistory, corrupted } = readMockHistory();
       if (corrupted) {
         console.warn('[PriorityAI Auth] Stored browser history could not be parsed; preserving existing data.');
-        return [];
+        throw new Error('Stored browser history could not be read.');
       }
       return mockHistory.filter((item) => item && item.userId === user.uid);
     }
   }, [user]);
 
   const deleteHistoryItem = useCallback(async (id) => {
-    if (!user) return;
+    if (!user) {
+      throw new Error('You must be logged in to delete prioritization history.');
+    }
 
     // Security: Validate user.uid and history document ID to prevent Firestore path traversal attacks (CWE-22 / CWE-352)
     if (typeof user?.uid !== 'string' || !user.uid || !/^[a-zA-Z0-9_-]+$/.test(user.uid)) {
       console.warn('[PriorityAI Auth] Invalid or potentially malicious user ID rejected:', user?.uid);
-      return;
+      throw new Error('Invalid user account ID.');
     }
     if (typeof id !== 'string' || !id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
       console.warn('[PriorityAI Auth] Invalid or potentially malicious history document ID rejected:', id);
-      return;
+      throw new Error('Invalid history item ID.');
     }
 
     if (isFirebaseConfigured && db) {

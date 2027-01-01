@@ -67,3 +67,31 @@ test('sanitizeLogMsg handles null and undefined inputs safely', () => {
   assert.strictEqual(sanitizeLogMsg(null), '');
   assert.strictEqual(sanitizeLogMsg(undefined), '');
 });
+
+test('sanitizeLogMsg redacts Bearer JWTs and key query parameters without crashing on null-prototype objects', () => {
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123';
+  const bearerResult = sanitizeLogMsg(`Authorization: Bearer ${jwt}`);
+  assert.strictEqual(bearerResult.includes(jwt), false);
+  assert.ok(bearerResult.includes('[REDACTED_KEY]'));
+
+  const queryResult = sanitizeLogMsg('GET https://generativelanguage.googleapis.com/v1?key=AIzaFake123456&alt=json');
+  assert.strictEqual(queryResult.includes('AIzaFake123456'), false);
+  assert.ok(queryResult.includes('key=[REDACTED_KEY]'));
+
+  const nullProto = Object.create(null);
+  assert.doesNotThrow(() => sanitizeLogMsg(nullProto));
+});
+
+test('calculateFallbackRice adjusts effort at description length boundary (100 vs 101)', () => {
+  const [shortDesc] = calculateFallbackRice([
+    { name: 'Short', category: 'AI/ML', description: 'a'.repeat(100) },
+  ]);
+  const [longDesc] = calculateFallbackRice([
+    { name: 'Long', category: 'Other', description: 'a'.repeat(101) },
+  ]);
+  assert.strictEqual(shortDesc.effort, 3);
+  assert.strictEqual(shortDesc.sprint, 'NOW');
+  assert.strictEqual(longDesc.effort, 5);
+  assert.strictEqual(longDesc.sprint, 'NEXT');
+  assert.strictEqual(longDesc.rice_score, 480); // (6 * 5 * 80) / 5 = 480
+});

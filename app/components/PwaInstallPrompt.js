@@ -19,8 +19,11 @@ const PwaInstallPrompt = memo(function PwaInstallPrompt() {
       return;
     }
 
-    // 2. Check if user dismissed prompt in the last 7 days
+    // 2. Check if app was already installed or user dismissed prompt in the last 7 days
     try {
+      if (localStorage.getItem('pwa_installed') === 'true') {
+        return;
+      }
       const dismissedTime = localStorage.getItem('pwa_prompt_dismissed');
       if (dismissedTime) {
         const SevenDaysMs = 7 * 24 * 60 * 60 * 1000;

@@ -73,7 +73,7 @@ const HistoryCard = memo(function HistoryCard({ item, onDelete, onExportCSV, onR
       {Array.isArray(item.features) && item.features.length > 0 && (
         <div className={styles.featurePreviewList}>
           {/* Bolt optimization: f.id || name_idx key prevents React reconciliation key collisions when features have duplicate names */}
-          {item.features.slice(0, 3).map((f, idx) => (
+          {item.features.filter((f) => f && typeof f === 'object' && !Array.isArray(f)).slice(0, 3).map((f, idx) => (
             <div key={f.id || `${f.name}_${idx}`} className={styles.previewItem}>
               <span className={styles.previewName}>{f.name}</span>
               <div className={styles.previewRight}>
@@ -128,38 +128,59 @@ export default function HistoryPage() {
 
   const [history, setHistory] = useState([]);
   const [fetching, setFetching] = useState(true);
+  const [fetchError, setFetchError] = useState('');
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
   // Bolt optimization: Stable useCallback modal handler preserves React.memo equality for AuthModal
   const handleCloseAuthModal = useCallback(() => setIsAuthModalOpen(false), []);
 
+  const loadHistory = useCallback(async (isCancelled = () => false) => {
+    if (user) {
+      setFetching(true);
+      setFetchError('');
+      try {
+        const data = await getUserHistory();
+        if (!isCancelled()) setHistory(Array.isArray(data) ? data : []);
+      } catch (err) {
+        console.error('Failed to load history:', err);
+        if (!isCancelled()) {
+          setHistory([]);
+          setFetchError('Unable to load your saved history right now. Please try again.');
+        }
+      } finally {
+        if (!isCancelled()) setFetching(false);
+      }
+    } else {
+      setHistory([]);
+      setFetchError('');
+      setFetching(false);
+    }
+  }, [user, getUserHistory]);
+
   useEffect(() => {
     let cancelled = false;
-    async function loadHistory() {
-      if (user) {
-        setFetching(true);
-        try {
-          const data = await getUserHistory();
-          if (!cancelled) setHistory(Array.isArray(data) ? data : []);
-        } catch (err) {
-          console.error('Failed to load history:', err);
-          if (!cancelled) setHistory([]);
-        } finally {
-          if (!cancelled) setFetching(false);
-        }
-      } else {
-        setHistory([]);
-        setFetching(false);
-      }
-    }
-    loadHistory();
+    loadHistory(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [user, getUserHistory]);
+  }, [loadHistory]);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await logout();
+    } catch (err) {
+      console.error('Failed to sign out:', err);
+      alert('Failed to sign out. Please try again.');
+    }
+  }, [logout]);
+
+  const hasValidFeatures = (features) =>
+    Array.isArray(features) &&
+    features.length > 0 &&
+    features.every((f) => f && typeof f === 'object' && !Array.isArray(f));
 
   const handleReopen = useCallback((session) => {
-    if (!session || !Array.isArray(session.features)) return;
+    if (!session || !hasValidFeatures(session.features)) return;
     const resultData = {
       features: session.features,
       model: session.model || 'NVIDIA AI',
@@ -174,7 +195,7 @@ export default function HistoryPage() {
   }, [router]);
 
   const handleExportCSV = useCallback((session) => {
-    if (!session || !Array.isArray(session.features)) return;
+    if (!session || !hasValidFeatures(session.features)) return;
     const headers = ['Feature', 'RICE Score', 'Sprint', 'Reach', 'Impact', 'Confidence', 'Effort', 'Reasoning'];
     // Security: Sanitize all CSV fields to prevent CSV Formula Injection (CWE-1236)
     const rows = session.features.map((f) => [
@@ -188,11 +209,12 @@ export default function HistoryPage() {
       sanitizeCsvCell(f.reasoning),
     ]);
 
-    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const safeTitle = String(session.title || 'prioritization').toLowerCase().replace(/[^a-z0-9]/g, '_');
     const link = Object.assign(document.createElement('a'), {
       href: url,
-      download: `${(session.title || 'prioritization').toLowerCase().replace(/[^a-z0-9]/g, '_')}_results.csv`,
+      download: `${safeTitle}_results.csv`,
     });
     document.body.appendChild(link);
     link.click();
@@ -220,7 +242,8 @@ export default function HistoryPage() {
     for (let i = 0; i < history.length; i++) {
       const item = history[i];
       totalFeatures += item.featureCount || (Array.isArray(item.features) ? item.features.length : 0);
-      if ((item.topRice || 0) > maxScore) maxScore = item.topRice || 0;
+      const rice = Number(item.topRice);
+      if (Number.isFinite(rice) && rice > maxScore) maxScore = rice;
     }
     return { totalFeaturesEvaluated: totalFeatures, highestRiceScore: maxScore };
   }, [history]);
@@ -254,7 +277,7 @@ export default function HistoryPage() {
               </span>
               <span>{user.displayName || user.email}</span>
               <button
-                onClick={logout}
+                onClick={handleLogout}
                 style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', marginLeft: '4px' }}
                 title="Sign out of account"
                 aria-label="Sign out of account"
@@ -292,12 +315,22 @@ export default function HistoryPage() {
               Sign in with Google or Email to save your prioritizations, view history, and export reports anytime.
             </p>
             {isDemoMode && (
-              <p style={{ fontSize: '12px', color: '#34d399', marginBottom: '16px' }}>
+              <p style={{ fontSize: '12px', color: '#047857', marginBottom: '16px', fontWeight: 600 }}>
                 ⚡ Demo Mode active: Try instant mock login!
               </p>
             )}
             <button onClick={() => setIsAuthModalOpen(true)} className="btn-primary">
               Sign In / Sign Up →
+            </button>
+          </div>
+        ) : fetchError ? (
+          /* Fetch Error State */
+          <div className={`${styles.emptyState} glass-card`} role="alert">
+            <div className={styles.emptyIcon}>⚠️</div>
+            <h3 className={styles.emptyTitle}>Could Not Load History</h3>
+            <p className={styles.emptySub}>{fetchError}</p>
+            <button onClick={() => loadHistory()} className="btn-primary">
+              ↻ Retry
             </button>
           </div>
         ) : history.length === 0 ? (
@@ -308,7 +341,7 @@ export default function HistoryPage() {
             <p className={styles.emptySub}>
               You haven&apos;t saved any feature prioritization sessions yet. Run an analysis on the dashboard to save it.
             </p>
-            <button onClick={() => router.push('/')} className="btn-primary">
+            <button onClick={() => router.push('/analyze')} className="btn-primary">
               + Prioritize Features Now
             </button>
           </div>

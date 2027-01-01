@@ -175,6 +175,7 @@ export default function AnalyzePage() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
   const pendingFocusIndexRef = useRef(null);
+  const pendingStatusRef = useRef('');
   const stepTimerRef = useRef(null);
   const abortControllerRef = useRef(null);
   const isSubmittingRef = useRef(false);
@@ -197,6 +198,10 @@ export default function AnalyzePage() {
   }, []);
 
   useEffect(() => {
+    if (pendingStatusRef.current) {
+      setStatusMessage(pendingStatusRef.current);
+      pendingStatusRef.current = '';
+    }
     if (pendingFocusIndexRef.current !== null) {
       const targetIdx = pendingFocusIndexRef.current;
       pendingFocusIndexRef.current = null;
@@ -208,11 +213,12 @@ export default function AnalyzePage() {
   }, [features.length]);
 
   function addFeature() {
-    if (features.length < 10) {
-      pendingFocusIndexRef.current = features.length;
-      setFeatures((prev) => [...prev, makeEmptyFeature()]);
-      setStatusMessage(`Feature ${features.length + 1} added.`);
-    }
+    setFeatures((prev) => {
+      if (prev.length >= 10) return prev;
+      pendingFocusIndexRef.current = prev.length;
+      pendingStatusRef.current = `Feature ${prev.length + 1} added.`;
+      return [...prev, makeEmptyFeature()];
+    });
   }
 
   function handleLoadExamples() {
@@ -258,13 +264,27 @@ export default function AnalyzePage() {
       if (prev.length <= 1) return prev;
       const nextFeatures = prev.filter((_, i) => i !== idx);
       pendingFocusIndexRef.current = Math.max(0, idx - 1);
+      pendingStatusRef.current = `Feature ${idx + 1} removed.`;
       return nextFeatures;
     });
-    setStatusMessage(`Feature ${idx + 1} removed.`);
   }, []);
 
   const updateFeature = useCallback((idx, field, value) => {
     setFeatures((prev) => prev.map((f, i) => (i === idx ? { ...f, [field]: value } : f)));
+  }, []);
+
+  const handleCancelAnalyze = useCallback(() => {
+    if (stepTimerRef.current) {
+      clearInterval(stepTimerRef.current);
+      stepTimerRef.current = null;
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    isSubmittingRef.current = false;
+    setLoading(false);
+    setStatusMessage('Analysis canceled.');
   }, []);
 
   async function handleAnalyze() {
@@ -285,12 +305,30 @@ export default function AnalyzePage() {
     const valid = features;
     setError('');
 
+    const ALLOWED_PROVIDERS = new Set(['auto', 'gemini', 'openai', 'groq', 'nvidia']);
     let userProvider = 'auto';
     let userApiKey = '';
     if (typeof window !== 'undefined') {
       try {
-        userProvider = localStorage.getItem('priority_byok_provider') || 'auto';
-        const rawKey = userProvider !== 'auto' ? (localStorage.getItem('priority_byok_key') || '') : '';
+        const storedProvider = (localStorage.getItem('priority_byok_provider') || 'auto').toLowerCase().trim();
+        userProvider = ALLOWED_PROVIDERS.has(storedProvider) ? storedProvider : 'auto';
+        let rawKey = '';
+        if (userProvider !== 'auto') {
+          const rawMap = localStorage.getItem('priority_byok_keys');
+          if (rawMap) {
+            try {
+              const parsedMap = JSON.parse(rawMap);
+              if (parsedMap && typeof parsedMap === 'object' && typeof parsedMap[userProvider] === 'string') {
+                rawKey = parsedMap[userProvider];
+              }
+            } catch {
+              // Ignore corrupt key map and fall back to legacy key
+            }
+          }
+          if (!rawKey) {
+            rawKey = localStorage.getItem('priority_byok_key') || '';
+          }
+        }
         // Strip non-ISO-8859-1/control chars so fetch headers never throw TypeError
         userApiKey = rawKey.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 256);
       } catch {
@@ -298,6 +336,11 @@ export default function AnalyzePage() {
         return;
       }
     }
+
+    const isValidFeaturesList = (list) =>
+      Array.isArray(list) &&
+      list.length > 0 &&
+      list.every((item) => item && typeof item === 'object' && !Array.isArray(item));
 
     const cacheKey = generateCacheKey(valid, userProvider);
     if (typeof window !== 'undefined') {
@@ -307,7 +350,7 @@ export default function AnalyzePage() {
         if (cached) {
           const parsed = JSON.parse(cached);
           // Security: Validate schema structure of cached data before using
-          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.features)) {
+          if (!parsed || typeof parsed !== 'object' || !isValidFeaturesList(parsed.features)) {
             throw new Error('Invalid cache structure');
           }
           parsedCache = parsed;
@@ -385,19 +428,20 @@ export default function AnalyzePage() {
         return;
       }
 
-      if (!data || typeof data !== 'object' || !Array.isArray(data.features)) {
+      if (!data || typeof data !== 'object' || !isValidFeaturesList(data.features)) {
         setError('Received an invalid response from the server. Please try again.');
         setLoading(false);
         isSubmittingRef.current = false;
         return;
       }
 
-      // Avoid permanently caching transient Offline Fallback Engine responses
+      // Avoid permanently caching transient Offline Fallback Engine or BYOK-fallthrough responses
+      const usedExpectedByok = !userApiKey || userProvider === 'auto' || (typeof data.model === 'string' && data.model.startsWith('BYOK'));
       if (
         typeof window !== 'undefined' &&
-        Array.isArray(data?.features) &&
         data?.model &&
-        data.model !== 'Offline Fallback Engine'
+        data.model !== 'Offline Fallback Engine' &&
+        usedExpectedByok
       ) {
         try {
           localStorage.setItem(cacheKey, JSON.stringify(data));
@@ -436,7 +480,8 @@ export default function AnalyzePage() {
   }
 
   const handleInputKeyDown = (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    const tag = e.target?.tagName;
+    if ((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       handleAnalyze();
     }
@@ -471,6 +516,15 @@ export default function AnalyzePage() {
               style={{ width: `${((currentStep + 1) / LOADING_STEPS.length) * 100}%` }}
             />
           </div>
+
+          <button
+            type="button"
+            onClick={handleCancelAnalyze}
+            className="btn-ghost"
+            style={{ marginTop: '20px', fontSize: '13px', padding: '8px 18px' }}
+          >
+            Cancel Analysis
+          </button>
         </div>
       </div>
     );

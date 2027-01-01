@@ -22,6 +22,11 @@ test('calcRice handles zero/negative effort, missing inputs, and non-numeric val
   assert.equal(calcRice({ reach: 10, impact: 10, confidence: 100, effort: -2 }), 0);
   assert.equal(calcRice({ reach: 10, impact: 'invalid', confidence: 100, effort: 2 }), 0);
   assert.equal(calcRice({ reach: null, impact: 5, confidence: 80, effort: 3 }), 0);
+  assert.equal(calcRice({ reach: -5, impact: -5, confidence: 100, effort: 1 }), 0);
+  assert.equal(calcRice({ reach: -5, impact: 10, confidence: 100, effort: 1 }), 0);
+  assert.equal(calcRice({ reach: 10, impact: 10, confidence: 100, effort: true }), 0);
+  assert.equal(calcRice({ reach: '', impact: 10, confidence: 100, effort: 1 }), 0);
+  assert.equal(calcRice({ reach: 1e308, impact: 10, confidence: 100, effort: 1 }), 0);
   assert.equal(calcRice(null), 0);
   assert.equal(calcRice(Infinity), 0);
   assert.equal(calcRice(), 0);
@@ -52,25 +57,35 @@ test('sortByRice handles non-array inputs, null/undefined elements, and invalid 
     { name: 'Valid Low', rice_score: 10 },
     null,
     { name: 'Valid High', rice_score: '200' },
+    { name: 'Boolean Score', rice_score: true },
     { name: 'Invalid Score', rice_score: 'NaN' },
     undefined,
     { name: 'Missing Score' },
   ];
 
   const sortedMessy = sortByRice(messyFeatures);
-  assert.equal(sortedMessy.length, 6);
+  assert.equal(sortedMessy.length, 7);
   assert.equal(sortedMessy[0].name, 'Valid High');
   assert.equal(sortedMessy[1].name, 'Valid Low');
+  // Boolean score coerces to 0 instead of 1, so it ties with Invalid/Missing rather than outranking 0.5
+  const withHalf = sortByRice([
+    { name: 'Boolean Score', rice_score: true },
+    { name: 'Half Score', rice_score: 0.5 },
+  ]);
+  assert.equal(withHalf[0].name, 'Half Score');
 });
 
 test('sanitizeCsvCell prevents CSV Formula Injection (CWE-1236) and escapes double quotes', () => {
   // Normal text
   assert.equal(sanitizeCsvCell('Feature A'), '"Feature A"');
-  // Formula injection characters: =, +, -, @, \t, \r
+  // Formula injection characters: =, +, -, @, \t, \r, and leading whitespace
   assert.equal(sanitizeCsvCell('=1+2'), `"'=1+2"`);
   assert.equal(sanitizeCsvCell('+SUM(A1:A10)'), `"'+SUM(A1:A10)"`);
   assert.equal(sanitizeCsvCell('-cmd'), `"'-cmd"`);
   assert.equal(sanitizeCsvCell('@SUM'), `"'@SUM"`);
+  assert.equal(sanitizeCsvCell('\t=1+2'), `"'\t=1+2"`);
+  assert.equal(sanitizeCsvCell('\r=1+2'), `"'\r=1+2"`);
+  assert.equal(sanitizeCsvCell('  =1+2'), `"'  =1+2"`);
   // Quote escaping
   assert.equal(sanitizeCsvCell('Feature "Beta"'), '"Feature ""Beta"""');
   // Null/undefined values
@@ -81,15 +96,19 @@ test('sanitizeCsvCell prevents CSV Formula Injection (CWE-1236) and escapes doub
 test('groupBySprint groups features into NOW, NEXT, LATER in a single pass', () => {
   const features = [
     { name: 'Feat 1', sprint: 'NOW' },
-    { name: 'Feat 2', sprint: 'now' },
+    { name: 'Feat 2', sprint: ' now ' },
     { name: 'Feat 3', sprint: 'NEXT' },
-    { name: 'Feat 4', sprint: 'Next' },
+    { name: 'Feat 4', sprint: ' Next ' },
     { name: 'Feat 5', sprint: 'LATER' },
     { name: 'Feat 6', sprint: 'unknown' },
     { name: 'Feat 7', sprint: null },
     { name: 'Feat 8', sprint: 123 },
     { name: 'Feat 9', sprint: true },
     { name: 'Feat 10', sprint: {} },
+    null,
+    undefined,
+    'not_an_object',
+    [],
   ];
 
   const grouped = groupBySprint(features);
@@ -111,9 +130,9 @@ test('groupBySprint groups features into NOW, NEXT, LATER in a single pass', () 
 
 test('getSprintBadgeClass returns correct CSS badge class name', () => {
   assert.equal(getSprintBadgeClass('NOW'), 'badge-now');
-  assert.equal(getSprintBadgeClass('now'), 'badge-now');
+  assert.equal(getSprintBadgeClass(' now '), 'badge-now');
   assert.equal(getSprintBadgeClass('NEXT'), 'badge-next');
-  assert.equal(getSprintBadgeClass('next'), 'badge-next');
+  assert.equal(getSprintBadgeClass(' next '), 'badge-next');
   assert.equal(getSprintBadgeClass('LATER'), 'badge-later');
   assert.equal(getSprintBadgeClass('later'), 'badge-later');
   assert.equal(getSprintBadgeClass('INVALID'), 'badge-later');
@@ -130,9 +149,9 @@ test('getSprintBadgeClass returns correct CSS badge class name', () => {
 
 test('getSprintColor returns correct hex color for sprint values and handles invalid inputs safely', () => {
   assert.equal(getSprintColor('NOW'), '#10b981');
-  assert.equal(getSprintColor('now'), '#10b981');
+  assert.equal(getSprintColor(' now '), '#10b981');
   assert.equal(getSprintColor('NEXT'), '#f59e0b');
-  assert.equal(getSprintColor('next'), '#f59e0b');
+  assert.equal(getSprintColor(' next '), '#f59e0b');
   assert.equal(getSprintColor('LATER'), '#78716c');
   assert.equal(getSprintColor('later'), '#78716c');
   assert.equal(getSprintColor('UNKNOWN'), '#78716c');
@@ -150,14 +169,17 @@ test('getSprintColor returns correct hex color for sprint values and handles inv
 test('getScoreColor returns expected hex color for score threshold', () => {
   // Excellent score (> 0.6 max)
   assert.equal(getScoreColor(700, 1000), '#f59e0b');
+  assert.equal(getScoreColor(600, 1000), '#f97316'); // exact 0.6 boundary
   // Average score (> 0.3 max)
   assert.equal(getScoreColor(400, 1000), '#f97316');
+  assert.equal(getScoreColor(300, 1000), '#f43f5e'); // exact 0.3 boundary
   // Low score
   assert.equal(getScoreColor(200, 1000), '#f43f5e');
 
   // Invalid or edge case scores and bounds
   assert.equal(getScoreColor(null, 1000), '#f43f5e');
   assert.equal(getScoreColor(undefined, 1000), '#f43f5e');
+  assert.equal(getScoreColor(true, 1), '#f43f5e');
   assert.equal(getScoreColor('invalid', 1000), '#f43f5e');
   assert.equal(getScoreColor(NaN, 1000), '#f43f5e');
   assert.equal(getScoreColor(500, 0), '#f43f5e');

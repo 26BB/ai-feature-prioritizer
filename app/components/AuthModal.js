@@ -29,6 +29,7 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
   };
 
   const handleTabKeyDown = (e) => {
+    if (isSubmitting) return;
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
       const nextMode = mode === 'login' ? 'signup' : 'login';
@@ -76,14 +77,18 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
         if (focusables.length === 0) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
 
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
+        if (!modalRef.current.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey) {
+          if (active === first) {
             e.preventDefault();
             last.focus();
           }
         } else {
-          if (document.activeElement === last) {
+          if (active === last) {
             e.preventDefault();
             first.focus();
           }
@@ -241,6 +246,7 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
             aria-selected={mode === 'login'}
             aria-controls="auth-form"
             tabIndex={mode === 'login' ? 0 : -1}
+            disabled={isSubmitting}
             className={`${styles.tab} ${mode === 'login' ? styles.tabActive : ''}`}
             onClick={() => setMode('login')}
             onKeyDown={handleTabKeyDown}
@@ -255,6 +261,7 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
             aria-selected={mode === 'signup'}
             aria-controls="auth-form"
             tabIndex={mode === 'signup' ? 0 : -1}
+            disabled={isSubmitting}
             className={`${styles.tab} ${mode === 'signup' ? styles.tabActive : ''}`}
             onClick={() => setMode('signup')}
             onKeyDown={handleTabKeyDown}
@@ -279,6 +286,8 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
               <input
                 id="auth-name"
                 type="text"
+                maxLength={100}
+                autoComplete="name"
                 className="input-field"
                 placeholder="Alex Rivera"
                 value={displayName}
@@ -295,6 +304,8 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
               id="auth-email"
               type="email"
               required
+              maxLength={254}
+              autoComplete="email"
               className="input-field"
               placeholder="pm@company.com"
               value={email}
@@ -311,6 +322,8 @@ const AuthModal = memo(function AuthModal({ isOpen, onClose, onSuccess }) {
                 id="auth-password"
                 type={showPassword ? 'text' : 'password'}
                 required
+                minLength={mode === 'signup' ? 6 : undefined}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 className="input-field"
                 style={{ paddingRight: '36px', width: '100%' }}
                 placeholder="••••••••"
