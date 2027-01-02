@@ -4,22 +4,37 @@
  */
 
 (function () {
+  if (window.__FEEDBACK_WIDGET_INITIALIZED__) return;
+  window.__FEEDBACK_WIDGET_INITIALIZED__ = true;
+
   // 1. Silent Console & Exception Logger
   const capturedErrors = [];
   const MAX_ERRORS = 10;
+  const MAX_ERROR_MSG_LEN = 500;
 
-  // Security: Redact API keys, tokens, and authorization headers in error logs to prevent credential leakage (CWE-532)
-  const API_KEY_PATTERNS = /(?:sk-|gsk_|nvapi-|AIzaSy|bearer\s+)[a-zA-Z0-9_\-=]{8,}|(?:key|token|secret|auth)=['"]?[a-zA-Z0-9_\-=]{8,}['"]?/gi;
+  // Security: Redact API keys, bearer/JWT tokens, query/JSON/bare assignment secrets in error logs (CWE-532)
+  const API_KEY_PATTERNS = /(?:sk-|gsk_|nvapi-|AIzaSy)[a-zA-Z0-9_\-=]{8,}|Bearer\s+[^\s"',}]+|(?<=[?&](?:key|api_key|token|secret|auth)=)[^&\s"']+|(?<=["']?\b(?:api[_-]?key|x-api-key|token|secret|auth|authorization|key)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',}]+/gi;
   function sanitizeErrorMsg(msg) {
-    return String(msg || '').replace(API_KEY_PATTERNS, '[REDACTED_KEY]');
+    return String(msg || '')
+      .slice(0, MAX_ERROR_MSG_LEN)
+      .replace(API_KEY_PATTERNS, '[REDACTED_KEY]');
+  }
+
+  function stripUrlDetails(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      return String(rawUrl || '').split(/[?#]/)[0];
+    }
   }
 
   window.addEventListener('error', function (event) {
-    // Security: Omit full stack trace to prevent internal application structure or sensitive local file path leakage (CWE-209 / CWE-497)
+    // Security: Omit full stack trace and strip query/hash to prevent leaking sensitive data (CWE-209 / CWE-497)
     capturedErrors.push({
       type: 'uncaught_error',
       message: sanitizeErrorMsg(event.message),
-      filename: event.filename,
+      filename: stripUrlDetails(event.filename),
       lineno: event.lineno,
       colno: event.colno,
       time: new Date().toISOString()
@@ -31,8 +46,11 @@
   console.error = function (...args) {
     // Security & Resilience: Safe stringification prevents circular reference crashes while sanitizing logged objects
     const rawMsg = args.map(a => {
+      if (a instanceof Error) {
+        return a.message || a.name;
+      }
       if (typeof a === 'object' && a !== null) {
-        try { return JSON.stringify(a); } catch (_) { return String(a); }
+        try { return JSON.stringify(a); } catch (_) { return '[unserializable object]'; }
       }
       return String(a);
     }).join(' ');
@@ -56,8 +74,8 @@
     .feedback-btn-trigger {
       position: fixed;
       bottom: 24px;
-      right: 24px;
-      z-index: 999999;
+      left: 24px;
+      z-index: 400;
       background: #2563eb;
       color: #fff;
       border: none;
@@ -83,7 +101,7 @@
       inset: 0;
       background: rgba(15, 23, 42, 0.6);
       backdrop-filter: blur(3px);
-      z-index: 1000000;
+      z-index: 10500;
       display: none;
       align-items: center;
       justify-content: center;
@@ -214,44 +232,56 @@
       text-align: center;
       font-weight: 500;
     }
+    .feedback-alert-error {
+      display: none;
+      padding: 10px 12px;
+      background: #fee2e2;
+      color: #b91c1c;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 12px;
+      font-weight: 500;
+    }
   `;
   document.head.appendChild(style);
 
   // 4. Render Widget DOM
   const widgetContainer = document.createElement('div');
   widgetContainer.innerHTML = `
-    <button class="feedback-btn-trigger" id="fbTriggerBtn">
+    <button class="feedback-btn-trigger" id="fbTriggerBtn" type="button">
       <span>💬</span> Feedback
     </button>
 
     <div class="feedback-modal-overlay" id="fbModalOverlay">
-      <div class="feedback-card">
+      <div class="feedback-card" role="dialog" aria-modal="true" aria-labelledby="fbModalTitle">
         <div class="feedback-header">
-          <h3>Send Feedback to Dev Team</h3>
-          <button class="feedback-close" id="fbCloseBtn">&times;</button>
+          <h3 id="fbModalTitle">Send Feedback to Dev Team</h3>
+          <button class="feedback-close" id="fbCloseBtn" type="button" aria-label="Close feedback modal">&times;</button>
         </div>
 
         <div id="fbFormContainer">
           <div class="feedback-type-tabs">
-            <button class="feedback-tab-btn active" data-type="Bug">🐞 Bug</button>
-            <button class="feedback-tab-btn" data-type="Feature">💡 Feature</button>
-            <button class="feedback-tab-btn" data-type="General">💬 General</button>
+            <button class="feedback-tab-btn active" type="button" data-type="Bug">🐞 Bug</button>
+            <button class="feedback-tab-btn" type="button" data-type="Feature">💡 Feature</button>
+            <button class="feedback-tab-btn" type="button" data-type="General">💬 General</button>
           </div>
 
           <textarea class="feedback-textarea" id="fbMessage" placeholder="Describe the issue or feature request in detail..."></textarea>
           <input type="email" class="feedback-input-email" id="fbEmail" placeholder="Your email (optional, for update notifications)" />
 
           <div class="feedback-metadata-badge">
-            <span id="fbMetaInfo">Auto-attaching: URL, Device</span>
+            <span id="fbMetaInfo">Auto-attaching: Page path, Device, Error logs</span>
             <span id="fbConsoleBadge" style="color: #ea580c; font-weight: 600;"></span>
           </div>
 
+          <div class="feedback-alert-error" id="fbErrorMsg" role="alert"></div>
+
           <div class="feedback-actions">
-            <button class="feedback-submit-btn" id="fbSubmitBtn">Send to Team</button>
+            <button class="feedback-submit-btn" id="fbSubmitBtn" type="button">Send to Team</button>
           </div>
         </div>
 
-        <div class="feedback-alert-success" id="fbSuccessMsg">
+        <div class="feedback-alert-success" id="fbSuccessMsg" role="status">
           🎉 Thank you! Our AI agents are reviewing your feedback right now.
         </div>
       </div>
@@ -261,8 +291,13 @@
 
   // 5. DOM Elements & State
   let selectedType = "Bug";
+  let autoCloseTimer = null;
+  let submitRequestId = 0;
+  let activeFetchController = null;
+  let previousActiveElement = null;
   const triggerBtn = document.getElementById('fbTriggerBtn');
   const overlay = document.getElementById('fbModalOverlay');
+  const card = overlay.querySelector('.feedback-card');
   const closeBtn = document.getElementById('fbCloseBtn');
   const submitBtn = document.getElementById('fbSubmitBtn');
   const messageInput = document.getElementById('fbMessage');
@@ -271,27 +306,76 @@
   const consoleBadge = document.getElementById('fbConsoleBadge');
   const formContainer = document.getElementById('fbFormContainer');
   const successMsg = document.getElementById('fbSuccessMsg');
+  const errorMsg = document.getElementById('fbErrorMsg');
 
   // Toggle Modal
   triggerBtn.addEventListener('click', () => {
+    previousActiveElement = document.activeElement;
     overlay.classList.add('active');
+    errorMsg.style.display = 'none';
+    errorMsg.textContent = '';
     if (capturedErrors.length > 0) {
       consoleBadge.textContent = `⚠️ ${capturedErrors.length} errors captured`;
     } else {
       consoleBadge.textContent = ``;
     }
+    closeBtn.focus();
   });
 
   const closeModal = () => {
+    submitRequestId += 1;
+    if (activeFetchController) {
+      activeFetchController.abort();
+      activeFetchController = null;
+    }
+    if (autoCloseTimer) {
+      clearTimeout(autoCloseTimer);
+      autoCloseTimer = null;
+    }
     overlay.classList.remove('active');
     formContainer.style.display = 'block';
     successMsg.style.display = 'none';
+    errorMsg.style.display = 'none';
+    errorMsg.textContent = '';
     messageInput.value = '';
+    submitBtn.disabled = false;
+    submitBtn.textContent = "Send to Team";
+    const restoreTarget = previousActiveElement && typeof previousActiveElement.focus === 'function'
+      ? previousActiveElement
+      : triggerBtn;
+    previousActiveElement = null;
+    restoreTarget.focus();
   };
 
   closeBtn.addEventListener('click', closeModal);
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) closeModal();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (!overlay.classList.contains('active')) return;
+    if (e.key === 'Escape') {
+      closeModal();
+      return;
+    }
+    if (e.key === 'Tab' && card) {
+      const focusables = card.querySelectorAll(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (!card.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
   });
 
   // Tab Selection
@@ -307,10 +391,28 @@
   submitBtn.addEventListener('click', async () => {
     const text = messageInput.value.trim();
     if (!text) {
-      alert("Please write a short description.");
+      errorMsg.textContent = "Please write a short description.";
+      errorMsg.style.display = 'block';
+      messageInput.focus();
       return;
     }
 
+    const webhookUrl = window.FEEDBACK_CONFIG && typeof window.FEEDBACK_CONFIG.webhookUrl === 'string'
+      ? window.FEEDBACK_CONFIG.webhookUrl.trim()
+      : '';
+    if (!webhookUrl || webhookUrl.includes('YOUR_DEPLOYMENT_ID') || webhookUrl.includes('AKfycb.../exec')) {
+      errorMsg.textContent = "Feedback endpoint is not configured yet.";
+      errorMsg.style.display = 'block';
+      return;
+    }
+
+    const reqId = ++submitRequestId;
+    if (activeFetchController) activeFetchController.abort();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeFetchController = controller;
+
+    errorMsg.style.display = 'none';
+    errorMsg.textContent = '';
     submitBtn.disabled = true;
     submitBtn.textContent = "Submitting...";
 
@@ -319,30 +421,45 @@
       type: selectedType,
       message: text,
       email: emailInput.value.trim() || "Anonymous",
-      url: window.location.href,
+      url: stripUrlDetails(window.location.href),
       viewport: `${window.innerWidth}x${window.innerHeight}`,
       userAgent: navigator.userAgent,
       consoleErrors: capturedErrors
     };
 
     try {
-      // Use text/plain or no-cors for seamless Google Apps Script webhook calls
-      await fetch(window.FEEDBACK_CONFIG.webhookUrl, {
+      const res = await fetch(webhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: controller ? controller.signal : undefined
       });
+      if (reqId !== submitRequestId) return;
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
     } catch (err) {
-      console.warn("Feedback network request sent (no-cors mode):", err);
+      if (reqId !== submitRequestId || (err && err.name === 'AbortError')) return;
+      console.warn("Feedback submission failed:", err);
+      errorMsg.textContent = "Could not send feedback right now. Please try again later.";
+      errorMsg.style.display = 'block';
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Send to Team";
+      return;
+    } finally {
+      if (activeFetchController === controller) {
+        activeFetchController = null;
+      }
     }
 
+    if (reqId !== submitRequestId) return;
     formContainer.style.display = 'none';
     successMsg.style.display = 'block';
 
-    setTimeout(() => {
-      closeModal();
-      submitBtn.disabled = false;
-      submitBtn.textContent = "Send to Team";
+    if (autoCloseTimer) clearTimeout(autoCloseTimer);
+    autoCloseTimer = setTimeout(() => {
+      autoCloseTimer = null;
+      if (reqId === submitRequestId) closeModal();
     }, 2200);
   });
 })();

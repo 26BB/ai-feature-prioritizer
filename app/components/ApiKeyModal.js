@@ -2,15 +2,51 @@
 import { useState, useEffect, useRef, memo } from 'react';
 import styles from './ApiKeyModal.module.css';
 
+const ALLOWED_PROVIDERS = new Set(['auto', 'gemini', 'openai', 'groq', 'nvidia']);
+
+function readStoredProviderKeys() {
+  let storedProvider = 'auto';
+  const keysByProvider = {};
+  try {
+    const rawProvider = (localStorage.getItem('priority_byok_provider') || 'auto').toLowerCase().trim();
+    storedProvider = ALLOWED_PROVIDERS.has(rawProvider) ? rawProvider : 'auto';
+    const rawMap = localStorage.getItem('priority_byok_keys');
+    if (rawMap) {
+      try {
+        const parsed = JSON.parse(rawMap);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const p of ALLOWED_PROVIDERS) {
+            if (p !== 'auto' && typeof parsed[p] === 'string') {
+              keysByProvider[p] = parsed[p];
+            }
+          }
+        }
+      } catch {
+        // Ignore corrupt key map so a usable legacy key can still be migrated
+      }
+    }
+    // Migrate legacy single key into the saved provider slot if no map entry exists yet
+    const legacyKey = localStorage.getItem('priority_byok_key');
+    if (legacyKey && storedProvider !== 'auto' && !keysByProvider[storedProvider]) {
+      keysByProvider[storedProvider] = legacyKey;
+    }
+  } catch {
+    return { storedProvider: 'auto', keysByProvider: {} };
+  }
+  return { storedProvider, keysByProvider };
+}
+
 // Bolt optimization: Memoized ApiKeyModal prevents re-evaluating modal markup and hooks on parent state updates when modal is closed
 const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
   const [provider, setProvider] = useState('auto');
-  const [apiKey, setApiKey] = useState('');
+  const [providerKeys, setProviderKeys] = useState({});
   const [showKey, setShowKey] = useState(false);
   const [cacheCount, setCacheCount] = useState(0);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [cacheClearedSuccess, setCacheClearedSuccess] = useState(false);
   const [saveError, setSaveError] = useState('');
+
+  const apiKey = provider !== 'auto' ? (providerKeys[provider] || '') : '';
 
   const closeBtnRef = useRef(null);
   const modalCardRef = useRef(null);
@@ -18,25 +54,20 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
   const clearTimerRef = useRef(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setShowKey(false);
+      return;
+    }
 
     const previousActiveElement = document.activeElement;
     setSaveError('');
+    setShowKey(false);
 
     if (typeof window !== 'undefined') {
-      try {
-        const storedProvider = localStorage.getItem('priority_byok_provider') || 'auto';
-        const storedKey = localStorage.getItem('priority_byok_key') || '';
-        setProvider(storedProvider);
-        setApiKey(storedKey);
-
-        // Count cached items
-        updateCacheCount();
-      } catch {
-        setProvider('auto');
-        setApiKey('');
-        setCacheCount(0);
-      }
+      const { storedProvider, keysByProvider } = readStoredProviderKeys();
+      setProvider(storedProvider);
+      setProviderKeys(keysByProvider);
+      updateCacheCount();
     }
 
     // Set initial focus to close button for keyboard/screen reader accessibility
@@ -55,14 +86,18 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
         if (focusables.length === 0) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
 
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
+        if (!modalCardRef.current.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey) {
+          if (active === first) {
             e.preventDefault();
             last.focus();
           }
         } else {
-          if (document.activeElement === last) {
+          if (active === last) {
             e.preventDefault();
             first.focus();
           }
@@ -84,6 +119,7 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
       setSavedSuccess(false);
       setCacheClearedSuccess(false);
       setSaveError('');
+      setShowKey(false);
       if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
         previousActiveElement.focus();
       }
@@ -109,33 +145,39 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
 
   function handleSave() {
     if (typeof window !== 'undefined') {
-      const ALLOWED_PROVIDERS = new Set(['auto', 'gemini', 'openai', 'groq', 'nvidia']);
       const cleanProvider = ALLOWED_PROVIDERS.has(provider) ? provider : 'auto';
-      // Security: Strip control and non-ISO-8859-1 chars and enforce max key length (256 chars) to prevent header injection (CWE-113) and fetch TypeErrors
-      const cleanKey = apiKey.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 256);
+      const nextKeys = {};
+      for (const p of ALLOWED_PROVIDERS) {
+        if (p === 'auto') continue;
+        const raw = typeof providerKeys[p] === 'string' ? providerKeys[p] : '';
+        // Security: Strip control and non-ISO-8859-1 chars and enforce max key length (256 chars) to prevent header injection (CWE-113) and fetch TypeErrors
+        const cleaned = raw.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 256);
+        if (cleaned) nextKeys[p] = cleaned;
+      }
 
       let prevProvider = null;
-      let prevKey = null;
+      let prevKeysMap = null;
+      let prevLegacyKey = null;
       let snapshotted = false;
       try {
         prevProvider = localStorage.getItem('priority_byok_provider');
-        prevKey = localStorage.getItem('priority_byok_key');
+        prevKeysMap = localStorage.getItem('priority_byok_keys');
+        prevLegacyKey = localStorage.getItem('priority_byok_key');
         snapshotted = true;
 
         localStorage.setItem('priority_byok_provider', cleanProvider);
-        if (cleanProvider === 'auto' || !cleanKey) {
-          localStorage.removeItem('priority_byok_key');
-        } else {
-          localStorage.setItem('priority_byok_key', cleanKey);
-        }
+        localStorage.setItem('priority_byok_keys', JSON.stringify(nextKeys));
+        localStorage.removeItem('priority_byok_key');
       } catch {
-        // Roll back partial commit so provider and key stay paired
+        // Roll back partial commit so provider and keys stay paired
         if (snapshotted) {
           try {
             if (prevProvider === null) localStorage.removeItem('priority_byok_provider');
             else localStorage.setItem('priority_byok_provider', prevProvider);
-            if (prevKey === null) localStorage.removeItem('priority_byok_key');
-            else localStorage.setItem('priority_byok_key', prevKey);
+            if (prevKeysMap === null) localStorage.removeItem('priority_byok_keys');
+            else localStorage.setItem('priority_byok_keys', prevKeysMap);
+            if (prevLegacyKey === null) localStorage.removeItem('priority_byok_key');
+            else localStorage.setItem('priority_byok_key', prevLegacyKey);
           } catch {
             // Best-effort rollback only
           }
@@ -144,6 +186,7 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
         setSaveError('Unable to save preferences to browser storage.');
         return;
       }
+      setProviderKeys(nextKeys);
       setSaveError('');
       setSavedSuccess(true);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -166,8 +209,12 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
           }
         }
       } catch {
+        updateCacheCount();
+        setCacheClearedSuccess(false);
+        setSaveError('Unable to clear cached responses from browser storage.');
         return;
       }
+      setSaveError('');
       // Bolt optimization: Directly set count to 0 instead of running O(N) localStorage scan
       setCacheCount(0);
       setCacheClearedSuccess(true);
@@ -214,7 +261,10 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
             <select
               id="byok-provider-select"
               value={provider}
-              onChange={(e) => setProvider(e.target.value)}
+              onChange={(e) => {
+                setProvider(e.target.value);
+                setShowKey(false);
+              }}
               className={styles.selectInput}
             >
               <option value="auto">Auto (Server Default / Pooled)</option>
@@ -235,7 +285,12 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
                   placeholder={`Paste your ${provider.toUpperCase()} key...`}
                   value={apiKey}
                   maxLength={256}
-                  onChange={(e) => setApiKey(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setProviderKeys((prev) => ({ ...prev, [provider]: nextVal }));
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -255,7 +310,7 @@ const ApiKeyModal = memo(function ApiKeyModal({ isOpen, onClose }) {
                 </button>
               </div>
               <span className={styles.subtext}>
-                Keys are stored locally in your browser and never saved on our server.
+                Keys are stored locally in your browser and never persisted on our server.
               </span>
             </div>
           )}

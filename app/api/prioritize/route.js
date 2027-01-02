@@ -21,7 +21,7 @@ function checkRateLimit(ip) {
       }
       if (rateLimitMap.size >= MAX_RATE_LIMITER_MAP_SIZE) {
         const oldestKey = rateLimitMap.keys().next().value;
-        if (oldestKey) rateLimitMap.delete(oldestKey);
+        if (oldestKey !== undefined) rateLimitMap.delete(oldestKey);
       }
     }
     record = { count: 1, startTime: now };
@@ -43,6 +43,17 @@ const MAX_BODY_BYTES = 32 * 1024;
 const MAX_NAME_LENGTH = 200;
 const MAX_DESC_LENGTH = 1000;
 const MAX_CAT_LENGTH = 100;
+const MAX_IP_LENGTH = 64;
+
+function extractClientIp(headers) {
+  const realIp = (headers.get('x-real-ip') || '').trim();
+  if (realIp && realIp.length <= MAX_IP_LENGTH) return realIp;
+
+  const forwardedFirst = (headers.get('x-forwarded-for')?.split(',')[0] || '').trim();
+  if (forwardedFirst && forwardedFirst.length <= MAX_IP_LENGTH) return forwardedFirst;
+
+  return '127.0.0.1';
+}
 
 async function readBodyWithLimit(request, maxBytes) {
   if (!request.body) {
@@ -81,11 +92,7 @@ export async function POST(request) {
   let userApiKey = '';
   try {
     // Security: Extract client IP address for rate limiting (prefer proxy-set x-real-ip over leftmost x-forwarded-for)
-    const clientIp = (
-      request.headers.get('x-real-ip') ||
-      request.headers.get('x-forwarded-for')?.split(',')[0] ||
-      '127.0.0.1'
-    ).trim();
+    const clientIp = extractClientIp(request.headers);
 
     const { allowed, retryAfter } = checkRateLimit(clientIp);
     if (!allowed) {
@@ -112,7 +119,16 @@ export async function POST(request) {
       return Response.json({ error: 'Request payload too large' }, { status: 413 });
     }
 
-    const body = JSON.parse(rawBody);
+    let body;
+    try {
+      body = JSON.parse(rawBody);
+    } catch (parseErr) {
+      if (parseErr instanceof SyntaxError) {
+        return Response.json({ error: 'Invalid JSON request payload' }, { status: 400 });
+      }
+      throw parseErr;
+    }
+
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return Response.json({ error: 'Invalid JSON request payload' }, { status: 400 });
     }
@@ -156,31 +172,34 @@ export async function POST(request) {
     }
 
     // Extract & validate BYOK headers if passed by client (prevents parameter tampering & DoS via oversized keys)
-    const rawProviderHeader = request.headers.get('x-provider') || 'auto';
+    const rawProviderHeader = request.headers.get('x-provider') ?? '';
     if (rawProviderHeader.length > 50) {
       return Response.json({ error: 'Provider header exceeds maximum permitted length (50 characters)' }, { status: 400 });
     }
     const rawProvider = rawProviderHeader.toLowerCase().trim();
-    const userProvider = ALLOWED_PROVIDERS.has(rawProvider) ? rawProvider : 'auto';
+    const userProvider = rawProvider || 'auto';
+    if (!ALLOWED_PROVIDERS.has(userProvider)) {
+      return Response.json({ error: 'Unsupported provider specified' }, { status: 400 });
+    }
 
     const rawApiKey = request.headers.get('x-api-key') || '';
     if (rawApiKey.length > 256) {
       return Response.json({ error: 'API key exceeds maximum permitted length (256 characters)' }, { status: 400 });
     }
-    // Security: Strip all control characters (0x00-0x1F, 0x7F) from API key header to prevent header injection/pollution
-    userApiKey = rawApiKey.replace(/[\x00-\x1F\x7F]/g, '').trim();
+    // Security: Strip control and non-ASCII characters (keep printable ASCII 0x20-0x7E) to match client sanitization and prevent header injection/pollution
+    userApiKey = rawApiKey.replace(/[^\x20-\x7E]/g, '').trim();
 
     const { features: scoredFeatures, source } = await prioritizeFeatures({
       features: sanitizedFeatures,
       userProvider,
       userApiKey,
+      signal: request.signal,
     });
 
     return Response.json({ features: scoredFeatures, model: source });
   } catch (error) {
-    // Security: Return 400 Bad Request on malformed JSON payload instead of unhandled 500 error
-    if (error instanceof SyntaxError) {
-      return Response.json({ error: 'Invalid JSON request payload' }, { status: 400 });
+    if (error?.name === 'AbortError' || request.signal?.aborted) {
+      return new Response(null, { status: 499 });
     }
 
     // Security: Redact user & server API keys from error logs to prevent credential leakage in log streams (CWE-532)

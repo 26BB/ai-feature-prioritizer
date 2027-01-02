@@ -20,7 +20,9 @@ const PwaInstallPrompt = memo(function PwaInstallPrompt() {
     }
 
     // 2. Check if user dismissed prompt in the last 7 days
+    let isMarkedInstalled = false;
     try {
+      isMarkedInstalled = localStorage.getItem('pwa_installed') === 'true';
       const dismissedTime = localStorage.getItem('pwa_prompt_dismissed');
       if (dismissedTime) {
         const SevenDaysMs = 7 * 24 * 60 * 60 * 1000;
@@ -32,10 +34,11 @@ const PwaInstallPrompt = memo(function PwaInstallPrompt() {
       // Storage unavailable (e.g., restricted/private mode)
     }
 
-    // 3. Detect iOS platform for custom install guidance
+    // 3. Detect iOS platform for custom install guidance (iOS does not fire beforeinstallprompt)
     const userAgent = window.navigator.userAgent.toLowerCase();
     const isIosDevice = /iphone|ipad|ipod/.test(userAgent);
     if (isIosDevice && !isStandalone) {
+      if (isMarkedInstalled) return;
       setIsIos(true);
       // Display iOS guidance after a short delay
       const timer = setTimeout(() => setIsVisible(true), 3000);
@@ -46,6 +49,12 @@ const PwaInstallPrompt = memo(function PwaInstallPrompt() {
     const handleBeforeInstallPrompt = (e) => {
       // Prevent browser's automatic mini-infobar
       e.preventDefault();
+      // Browser reports the app is installable again (e.g. after uninstall)
+      try {
+        localStorage.removeItem('pwa_installed');
+      } catch {
+        // Ignore storage errors
+      }
       // Stash event for trigger on click
       setDeferredPrompt(e);
       // Show floating install banner

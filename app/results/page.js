@@ -44,14 +44,21 @@ const BUBBLE_COLORS = {
 };
 
 /** Stats bar config — colors stay in sync with the amber theme */
-const buildStats = (data, groups) => [
-  { label: 'Total Features', val: data.features.length,           color: 'var(--text-primary)'  },
-  { label: 'NOW',            val: groups.NOW.length,              color: '#10b981'               },
-  { label: 'NEXT',           val: groups.NEXT.length,             color: '#f59e0b'               },
-  { label: 'LATER',          val: groups.LATER.length,            color: '#78716c'               },
-  { label: 'Top RICE',       val: data.features[0]?.rice_score,   color: 'var(--primary)'       },
-  { label: 'AI Source',      val: data.isCached ? '⚡ Cached (0 Cost)' : (data.model || 'Multi-Provider AI'), color: data.isCached ? '#38bdf8' : 'var(--primary-light)' },
-];
+const buildStats = (data, groups) => {
+  let topRice = 0;
+  for (let i = 0; i < data.features.length; i++) {
+    const score = Number(data.features[i]?.rice_score);
+    if (Number.isFinite(score) && score > topRice) topRice = score;
+  }
+  return [
+    { label: 'Total Features', val: data.features.length,           color: 'var(--text-primary)'  },
+    { label: 'NOW',            val: groups.NOW.length,              color: '#047857'               },
+    { label: 'NEXT',           val: groups.NEXT.length,             color: '#b45309'               },
+    { label: 'LATER',          val: groups.LATER.length,            color: '#524941'               },
+    { label: 'Top RICE',       val: topRice,                        color: 'var(--primary)'       },
+    { label: 'AI Source',      val: data.isCached ? '⚡ Cached (0 Cost)' : (data.model || 'Multi-Provider AI'), color: data.isCached ? '#0369a1' : 'var(--accent)' },
+  ];
+};
 
 // Bolt optimization: Memoized ScoreCard component prevents re-rendering feature cards on parent state changes (e.g. saveStatus, modal toggles)
 const ScoreCard = memo(function ScoreCard({ feature, index }) {
@@ -155,7 +162,7 @@ const RoadmapCard = memo(function RoadmapCard({ feature }) {
 // ─── Component ────────────────────────────────────────────────────────────────
 export default function Results() {
   const router = useRouter();
-  const { user, saveSessionToHistory } = useAuth();
+  const { user, loading: authLoading, saveSessionToHistory } = useAuth();
 
   const [data, setData]           = useState(null);
   const [activeTab, setActiveTab] = useState(0);
@@ -164,11 +171,13 @@ export default function Results() {
   const [saveStatus, setSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
   const [csvExported, setCsvExported] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [chartError, setChartError] = useState('');
   const chartRef                  = useRef(null);
   const chartInstance             = useRef(null);
   const tabRefs                   = useRef([]);
   const csvTimerRef               = useRef(null);
   const copyTimerRef              = useRef(null);
+  const isSavingRef               = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -207,7 +216,13 @@ export default function Results() {
       }
       const parsed = JSON.parse(raw);
       // Security: Validate schema structure to prevent component crashes/state tampering from malformed web storage
-      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.features)) {
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        !Array.isArray(parsed.features) ||
+        parsed.features.length === 0 ||
+        !parsed.features.every((f) => f && typeof f === 'object' && !Array.isArray(f))
+      ) {
         throw new Error('Invalid session data structure');
       }
       setData(parsed);
@@ -226,6 +241,7 @@ export default function Results() {
   useEffect(() => {
     if (activeTab !== 1 || !data || !chartRef.current) return;
     let cancelled = false;
+    setChartError('');
 
     async function drawChart() {
       const { Chart, registerables } = await import('chart.js');
@@ -243,24 +259,31 @@ export default function Results() {
       }
 
       const datasets = data.features.map((f) => {
-        const sprintKey    = typeof f.sprint === 'string' ? f.sprint.toUpperCase() : 'LATER';
+        const sprintKey    = typeof f.sprint === 'string' ? f.sprint.trim().toUpperCase() : 'LATER';
         const colors       = BUBBLE_COLORS[sprintKey] ?? BUBBLE_COLORS.LATER;
         const score        = Number(f.rice_score);
+        const effortVal    = Number(f.effort);
+        const impactVal    = Number(f.impact);
         // ponytail: bubble radius is a linear approximation of RICE score; not log-scaled
         const bubbleRadius = Number.isFinite(score) ? Math.max(8, Math.min(30, score / 40)) : 8;
 
         return {
-          label:           f.name,
+          label:           f.name || 'Untitled Feature',
           // Bolt optimization: attach feature reference on data point for O(1) tooltip lookup
-          data:            [{ x: f.effort, y: f.impact, r: bubbleRadius, feature: f }],
+          data:            [{
+            x: Number.isFinite(effortVal) ? effortVal : 0,
+            y: Number.isFinite(impactVal) ? impactVal : 0,
+            r: bubbleRadius,
+            feature: f,
+          }],
           backgroundColor: colors.bg,
           borderColor:     colors.border,
           borderWidth:     2,
         };
       });
 
-      const AXIS_COLOR  = '#b5b0a3'; // matches --text-secondary in amber theme
-      const GRID_COLOR  = 'rgba(255,255,255,0.05)';
+      const AXIS_COLOR  = '#524941'; // matches --text-secondary in vintage light theme
+      const GRID_COLOR  = 'rgba(26, 22, 19, 0.08)';
 
       chartInstance.current = new Chart(chartRef.current, {
         type: 'bubble',
@@ -303,7 +326,12 @@ export default function Results() {
       });
     }
 
-    drawChart();
+    drawChart().catch((err) => {
+      if (!cancelled) {
+        console.error('Failed to render matrix chart:', err);
+        setChartError('Unable to render the chart right now.');
+      }
+    });
 
     // Cleanup: cancel pending import and destroy chart when tab changes or component unmounts
     return () => {
@@ -321,19 +349,21 @@ export default function Results() {
 
     const headers = ['Feature', 'RICE Score', 'Sprint', 'Reach', 'Impact', 'Confidence', 'Effort', 'Reasoning'];
     // Security: Sanitize all CSV fields to prevent CSV Formula Injection (CWE-1236)
-    const rows    = data.features.map((f) => [
-      sanitizeCsvCell(f.name),
-      sanitizeCsvCell(f.rice_score),
-      sanitizeCsvCell(f.sprint),
-      sanitizeCsvCell(f.reach),
-      sanitizeCsvCell(f.impact),
-      sanitizeCsvCell(f.confidence),
-      sanitizeCsvCell(f.effort),
-      sanitizeCsvCell(f.reasoning),
-    ]);
+    const rows    = data.features
+      .filter((f) => f && typeof f === 'object')
+      .map((f) => [
+        sanitizeCsvCell(f.name),
+        sanitizeCsvCell(f.rice_score),
+        sanitizeCsvCell(f.sprint),
+        sanitizeCsvCell(f.reach),
+        sanitizeCsvCell(f.impact),
+        sanitizeCsvCell(f.confidence),
+        sanitizeCsvCell(f.effort),
+        sanitizeCsvCell(f.reasoning),
+      ]);
 
-    const csv  = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const url  = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const csv  = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const url  = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = Object.assign(document.createElement('a'), { href: url, download: 'priority-ai-results.csv' });
     document.body.appendChild(link);
     link.click();
@@ -351,6 +381,7 @@ export default function Results() {
   const copySummary = useCallback(async () => {
     if (!data?.features || !navigator.clipboard?.writeText) return;
     const listText = data.features
+      .filter((f) => f && typeof f === 'object')
       .map((f, i) => `${i + 1}. ${f.name} — RICE: ${f.rice_score} [${f.sprint || 'LATER'}]`)
       .join('\n');
     const fullText = `📊 PriorityAI RICE Scorecard Summary:\n\n${listText}`;
@@ -373,10 +404,12 @@ export default function Results() {
 
   // ─── Save session to history ─────────────────────────────────────────────
   const handleSaveToHistory = useCallback(async () => {
+    if (authLoading || isSavingRef.current) return;
     if (!user) {
       setIsAuthModalOpen(true);
       return;
     }
+    isSavingRef.current = true;
     setSaveStatus('saving');
     try {
       await saveSessionToHistory(data);
@@ -384,8 +417,10 @@ export default function Results() {
     } catch (err) {
       console.error('Failed to save session:', err);
       setSaveStatus('error');
+    } finally {
+      isSavingRef.current = false;
     }
-  }, [user, data, saveSessionToHistory]);
+  }, [authLoading, user, data, saveSessionToHistory]);
 
   // Trigger pending save once AuthContext propagates the newly signed-in user
   useEffect(() => {
@@ -561,7 +596,12 @@ export default function Results() {
                 <span className={`${styles.ql} ${styles.qlBR}`}>💸 Money Pit</span>
               </div>
               <div className={styles.chartContainer}>
-                <canvas ref={chartRef} />
+                {chartError && (
+                  <div role="alert" style={{ padding: '40px', textAlign: 'center', color: 'var(--danger)' }}>
+                    {chartError}
+                  </div>
+                )}
+                <canvas ref={chartRef} style={{ display: chartError ? 'none' : 'block' }} />
               </div>
             </div>
           )}
@@ -600,7 +640,7 @@ export default function Results() {
                   ⬇ Export CSV
                 </button>
                 <button
-                  onClick={() => router.push('/')}
+                  onClick={() => router.push('/analyze')}
                   className="btn-ghost"
                   aria-label="Start a new feature analysis"
                   title="Start a new feature analysis"
