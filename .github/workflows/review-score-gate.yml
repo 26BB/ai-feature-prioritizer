@@ -1,0 +1,63 @@
+name: Review Score Gate
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  pull-requests: read
+  statuses: write
+
+jobs:
+  check-greptile-score:
+    name: Review Score Gate
+    if: github.event_name == 'pull_request' || github.event.issue.pull_request != null
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Greptile confidence score (>= 4/5)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const prNumber = context.eventName === 'pull_request'
+              ? context.payload.pull_request.number
+              : context.payload.issue.number;
+
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number: prNumber, per_page: 100 });
+
+            const sources = [pr.body || '', ...comments.map(c => c.body || '')].reverse();
+            let score = null;
+            for (const text of sources) {
+              const marker = text.match(/greptile_confidence_score:(\d+)/);
+              const heading = text.match(/Confidence Score:\s*(\d+)\s*\/\s*5/i);
+              if (marker) { score = Number(marker[1]); break; }
+              if (heading) { score = Number(heading[1]); break; }
+            }
+
+            let state = 'pending';
+            let description = 'Waiting for Greptile confidence score (>= 4/5 required)';
+            if (score !== null && score >= 4) {
+              state = 'success';
+              description = `Greptile score ${score}/5 (meets >= 4/5 minimum)`;
+            } else if (score !== null) {
+              state = 'failure';
+              description = `Greptile score ${score}/5 (below 4/5 minimum — fix before merging)`;
+            }
+
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha: pr.head.sha,
+              state,
+              context: 'Review Score Gate',
+              description,
+            });
+
+            if (state === 'failure') {
+              core.setFailed(description);
+            } else {
+              core.info(description);
+            }
